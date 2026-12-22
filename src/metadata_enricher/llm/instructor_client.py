@@ -13,7 +13,7 @@ from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
 
 from metadata_enricher.llm.base import LLMConfig
-from metadata_enricher.llm.budget import RunBudget, budgeted_client_kwargs
+from metadata_enricher.llm.budget import RunBudget, drop_env_identity, safety_client_kwargs
 from metadata_enricher.llm.tools import execute_tool, tool_schemas
 from metadata_enricher.types import TokenUsage
 
@@ -189,9 +189,12 @@ class InstructorLLMClient:
         if config.base_url is not None:
             raw_client_kwargs["base_url"] = config.base_url
 
-        if budget is not None:
-            raw_client_kwargs.update(budgeted_client_kwargs(budget))
+        raw_client_kwargs.update(
+            safety_client_kwargs(budget, config.isolate_env, config.base_url)
+        )
         raw_client = OpenAI(**raw_client_kwargs)
+        if config.isolate_env:
+            drop_env_identity(raw_client)
         self._instructor_client = instructor.from_openai(raw_client)
         self._raw_client = raw_client
 

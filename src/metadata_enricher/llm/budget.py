@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import httpx
-from openai import DefaultHttpxClient
+from openai import DefaultHttpxClient, OpenAI
 
 from metadata_enricher.redaction import SafeError
 
@@ -121,13 +121,37 @@ def activate(budget: RunBudget | None) -> Iterator[None]:
         _current.reset(token)
 
 
-def budgeted_client_kwargs(budget: RunBudget) -> dict[str, Any]:
-    """``OpenAI()`` arguments that put every request under *budget*. SDK retries are
-    turned off so the budget is spent only by the retry layers GEMA controls."""
-    return {
-        "max_retries": 0,
-        "http_client": DefaultHttpxClient(event_hooks={"request": [budget.llm_request_hook]}),
-    }
+_OPENAI_BASE_URL = "https://api.openai.com/v1"
+
+
+def safety_client_kwargs(
+    budget: RunBudget | None, isolate_env: bool, base_url: str | None
+) -> dict[str, Any]:
+    """Extra ``OpenAI()`` arguments for a budgeted and/or environment-isolated client.
+
+    Under a budget SDK retries are off, so it is spent only by the retry layers GEMA
+    controls. Isolated, the base URL is pinned and proxy variables are ignored; the
+    caller must still call ``drop_env_identity`` on the built client.
+    """
+    kwargs: dict[str, Any] = {}
+    hooks: list[Callable[[httpx.Request], None]] = []
+    if budget is not None:
+        kwargs["max_retries"] = 0
+        hooks.append(budget.llm_request_hook)
+    if isolate_env:
+        kwargs["base_url"] = base_url or _OPENAI_BASE_URL
+    if budget is not None or isolate_env:
+        kwargs["http_client"] = DefaultHttpxClient(
+            event_hooks={"request": hooks}, trust_env=not isolate_env
+        )
+    return kwargs
+
+
+def drop_env_identity(client: OpenAI) -> None:
+    """Remove the organization/project the SDK read from the environment (passing None
+    to the constructor does not prevent that), so they are not sent with a user's key."""
+    client.organization = None
+    client.project = None
 
 
 def deadline_hook(request: httpx.Request) -> None:

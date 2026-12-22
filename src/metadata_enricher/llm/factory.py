@@ -104,7 +104,8 @@ def create_llm_client(
             meaningful when the resolved api_style is "responses"; ignored
             otherwise.
         require_api_key: Fail closed -- a missing or blank *api_key* raises instead
-            of reading the environment.
+            of reading the environment. The client also ignores OPENAI_ORG_ID,
+            OPENAI_PROJECT_ID, OPENAI_BASE_URL and proxy variables.
         use_client_cache: False builds a fresh client and keeps no reference to it.
         budget: Shared request budget and deadline. Turns off the SDK's own
             retries and implies ``use_client_cache=False``.
@@ -146,6 +147,8 @@ def create_llm_client(
         # path — see visor/app.py's _after_settings_saved).
         key_fingerprint = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
         cache_key += f"|k={key_fingerprint}"
+    if require_api_key:
+        cache_key += "|iso"
     if use_client_cache and cache_key in _client_cache:
         return _client_cache[cache_key]
 
@@ -164,6 +167,7 @@ def create_llm_client(
         session_header=provider.session_header,
         api_style=api_style,
         reasoning_effort=resolved_effort,
+        isolate_env=require_api_key,
     )
 
     client: LLMClient
