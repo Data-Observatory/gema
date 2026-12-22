@@ -74,6 +74,9 @@ class Job:
         self._events: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue()
         self._lock = threading.Lock()
         self._finished = False
+        self._exiting = False
+        # Workers still running after the run; any of them means the process must exit.
+        self._alive: list[str] = []
         secrets = [request.api_key, request.orcid_client_secret]
         # As they would appear inside a JSON string.
         self._secrets = [json.dumps(s.get_secret_value())[1:-1] for s in secrets if s is not None]
@@ -93,6 +96,10 @@ class Job:
                 name, data = "heartbeat", {"elapsed": round(time.monotonic() - started)}
             yield self._format(name, data)
             if name in ("result", "error"):
+                if self._exiting or self._alive:
+                    # Lambda freezes the process once the response ends: stay open
+                    # until it has exited, so the work cannot resume in a later request.
+                    time.sleep(self._limits.exit_delay * 2)
                 return
 
     def _format(self, name: str, data: dict[str, Any]) -> str:
@@ -116,11 +123,12 @@ class Job:
         timer.start()
 
     def _time_out(self) -> None:
+        self._exiting = True
         self._finish("error", {"code": "timeout", "message": "The request took too long."})
         self._exit_soon()
 
     def _run(self, watchdog: threading.Timer) -> None:
-        alive: list[str] = []
+        alive = self._alive
         try:
             with redacting(True):
                 try:
