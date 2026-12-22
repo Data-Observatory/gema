@@ -1,0 +1,13 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; }
+main { max-width: 46rem; margin: 0 auto; padding: 1rem; }
+fieldset { margin: 0 0 1rem; }
+label { display: block; margin: 0.5rem 0; }
+label.inline { display: inline-block; margin-right: 1rem; }
+input:not([type="checkbox"]), textarea, select {
+  display: block; box-sizing: border-box; width: 100%; padding: 0.4rem; font: inherit;
+}
+button { padding: 0.5rem 1.5rem; font: inherit; }
+pre { overflow: auto; max-height: 32rem; border: 1px solid; padding: 0.5rem; }
+.note, footer { font-size: 0.9rem; }
+#downloads a { margin-right: 1rem; }
