@@ -1,0 +1,68 @@
+"""Per-run safety options for running GEMA in a process shared by strangers.
+
+Every default leaves behaviour as it is for the CLI and Visor.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+from metadata_enricher.enrichers.net_guard import FetchGuard
+
+
+@dataclass(frozen=True)
+class RunOptions:
+    """Pass to ``Pipeline(config, options=...)``."""
+
+    # Disk cache of LLM responses (keyed without provider or caller).
+    use_response_cache: bool = True
+    # Process-global cache of LLM clients (each holds its key in plain text).
+    use_client_cache: bool = True
+    # Provider name -> API key for this run. Never logged or shown in repr().
+    api_keys: Mapping[str, str] | None = field(default=None, repr=False)
+    # Fail closed: a missing or blank entry in api_keys is an error; no environment fallback.
+    require_explicit_keys: bool = False
+    # Per resource: total LLM HTTP requests across all agents and retry layers.
+    max_llm_requests: int | None = None
+    # Per resource: wall-clock limit, passed into LLM and HTTP timeouts.
+    deadline_seconds: float | None = None
+    # Guard fetches of user-influenced URLs (disables the JS render and SHACL steps).
+    guard_fetch: FetchGuard | None = None
+    # Keep provider error text and user content out of logs and returned errors.
+    redact_errors: bool = False
+
+    @classmethod
+    def public_service(
+        cls,
+        api_keys: Mapping[str, str],
+        *,
+        max_llm_requests: int = 20,
+        deadline_seconds: float = 240.0,
+        guard: FetchGuard | None = None,
+    ) -> RunOptions:
+        """Everything on: for a bring-your-own-key service."""
+        return cls(
+            use_response_cache=False,
+            use_client_cache=False,
+            api_keys=dict(api_keys),
+            require_explicit_keys=True,
+            max_llm_requests=max_llm_requests,
+            deadline_seconds=deadline_seconds,
+            guard_fetch=guard or FetchGuard(),
+            redact_errors=True,
+        )
+
+    @property
+    def limited(self) -> bool:
+        return self.max_llm_requests is not None or self.deadline_seconds is not None
+
+    @property
+    def changes_llm_clients(self) -> bool:
+        return (
+            not self.use_response_cache
+            or not self.use_client_cache
+            or self.api_keys is not None
+            or self.require_explicit_keys
+            or self.limited
+        )

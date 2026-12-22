@@ -7,16 +7,21 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from metadata_enricher.agents.registry import AgentRegistry, LLMClientFactory
-from metadata_enricher.config.models import PipelineConfig
+from metadata_enricher.config.models import PipelineConfig, ProviderConfig, ReasoningEffort
 from metadata_enricher.enrichers.country_extractor import CountryExtractor
 from metadata_enricher.enrichers.grounding import check_grounding, normalize_text
 from metadata_enricher.enrichers.source_fields import enforce_source_fields
 from metadata_enricher.input_sources.base import InputSource
+from metadata_enricher.llm.base import LLMClient
+from metadata_enricher.llm.budget import RunBudget, activate, current_budget
+from metadata_enricher.llm.factory import create_llm_client
 from metadata_enricher.merger import MetadataMerger
-from metadata_enricher.orchestrator import Orchestrator
+from metadata_enricher.orchestrator import Orchestrator, ProgressCallback
+from metadata_enricher.redaction import error_text, redacting, redacting_active
+from metadata_enricher.run_options import RunOptions
 from metadata_enricher.schemas import get_registry
 from metadata_enricher.schemas.base import Schema, SchemaRegistry
 from metadata_enricher.types import (
@@ -86,10 +91,42 @@ class PipelineResult:
         self.models_used = models_used or {}
         # Advisory, never part of `warnings` (which drives the CLI exit code).
         self.guardrail_events = guardrail_events or []
+        # Set only for runs with a request budget or deadline (RunOptions).
+        # Non-empty alive_workers: a shared server should exit the process.
+        self.alive_workers: list[str] = []
+        self.budget_exhausted: str | None = None
 
     @property
     def success(self) -> bool:
         return self.error is None and self.document is not None
+
+
+def _options_llm_factory(options: RunOptions, budget: RunBudget | None) -> LLMClientFactory:
+    """The client factory for one resource of a run with non-default client options."""
+
+    def factory(
+        provider: ProviderConfig,
+        model: str,
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+        extra_body: dict[str, Any] | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
+    ) -> LLMClient:
+        return create_llm_client(
+            provider,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            extra_body=extra_body,
+            reasoning_effort=reasoning_effort,
+            api_key=(options.api_keys or {}).get(provider.name),
+            require_api_key=options.require_explicit_keys,
+            use_cache=options.use_response_cache,
+            use_client_cache=options.use_client_cache,
+            budget=budget,
+        )
+
+    return factory
 
 
 def _aggregate_token_usage(agent_results: list[AgentResult]) -> TokenUsage:
@@ -162,11 +199,20 @@ class Pipeline:
         allow_partial: bool = False,
         identifier_enricher: IdentifierEnricher | None = None,
         doi_resolver: DOIResolverEnricher | None = None,
+        options: RunOptions | None = None,
+        on_progress: ProgressCallback | None = None,
     ) -> None:
         self._config = config
         self._registry = schema_registry or get_registry()
         self._schema: Schema = self._registry.get(config.schema_name)
         self._llm_factory = llm_factory
+        self._options = options or RunOptions()
+        if llm_factory is not None and self._options.changes_llm_clients:
+            raise ValueError(
+                "RunOptions key, cache and budget settings cannot be applied to a custom "
+                "llm_factory; pass one or the other"
+            )
+        self._on_progress = on_progress
         self._max_workers = max_workers
         self._allow_partial = allow_partial
         self._validator = PreFlightValidator()
@@ -211,38 +257,42 @@ class Pipeline:
         Every resource is processed independently — a failure in one does
         not affect the others.
         """
-        sources = input_source.list_sources(pattern)
-        if not sources:
-            logger.warning("No input sources found matching pattern '%s'", pattern)
-            return []
+        with redacting(self._options.redact_errors):
+            sources = input_source.list_sources(pattern)
+            if not sources:
+                logger.warning("No input sources found matching pattern '%s'", pattern)
+                return []
+            return [self._run_source(input_source, source_path) for source_path in sources]
 
-        results: list[PipelineResult] = []
+    def _run_source(self, input_source: InputSource, source_path: str) -> PipelineResult:
+        """Fetch and process one source, under its own budget if limits are set."""
+        logger.info("Processing: %s", source_path)
+        try:
+            resource = input_source.fetch(source_path)
+        except Exception as exc:
+            logger.error("Failed to fetch %s: %s", source_path, exc)
+            return PipelineResult(
+                resource=ResourceDescription(),
+                error=f"Fetch failed: {error_text(exc)}",
+                source_path=source_path,
+            )
 
-        for source_path in sources:
-            logger.info("Processing: %s", source_path)
-            try:
-                resource = input_source.fetch(source_path)
-            except Exception as exc:
-                logger.error("Failed to fetch %s: %s", source_path, exc)
-                results.append(
-                    PipelineResult(
-                        resource=ResourceDescription(),
-                        error=f"Fetch failed: {exc}",
-                        source_path=source_path,
-                    )
-                )
-                continue
-
+        budget = (
+            RunBudget(self._options.max_llm_requests, self._options.deadline_seconds)
+            if self._options.limited
+            else None
+        )
+        with activate(budget):
             # Auto-fetch page content (opt-in) BEFORE orchestration — agents read
             # resource.fetched_content synchronously while formatting their prompt,
             # so it must be populated before the orchestrator's wave executes.
             resource = self._maybe_fetch_content(resource)
-
             result = self._process_resource(resource)
-            result.source_path = source_path
-            results.append(result)
-
-        return results
+        result.source_path = source_path
+        if budget is not None:
+            result.alive_workers = budget.alive_workers()
+            result.budget_exhausted = budget.refused
+        return result
 
     def _maybe_fetch_content(self, resource: ResourceDescription) -> ResourceDescription:
         """Best-effort, opt-in auto-fetch of *resource.url*'s page text into
@@ -274,8 +324,13 @@ class Pipeline:
         try:
             from metadata_enricher.enrichers.content_fetcher import fetch_page_content
 
+            guarded: dict[str, Any] = {}
+            if self._options.guard_fetch is not None:
+                guarded["guard"] = self._options.guard_fetch
             content = fetch_page_content(
-                resource.url, js_render_fallback=self._config.enable_js_render_fallback
+                resource.url,
+                js_render_fallback=self._config.enable_js_render_fallback,
+                **guarded,
             )
         except Exception as exc:
             logger.warning("Content fetch failed for %s: %s", resource.url, exc)
@@ -294,24 +349,34 @@ class Pipeline:
             return PipelineResult(resource=resource, error=f"Validation failed: {errors_str}")
 
         # 2. Build agent registry
+        budget = current_budget()
+        llm_factory = self._llm_factory
+        if self._options.changes_llm_clients:
+            llm_factory = _options_llm_factory(self._options, budget)
         try:
             registry = AgentRegistry(
                 config=self._config,
                 schema=self._schema,
                 schema_registry=self._registry,
-                llm_factory=self._llm_factory,
+                llm_factory=llm_factory,
             )
         except Exception as exc:
             logger.error("Failed to build agent registry: %s", exc)
-            return PipelineResult(resource=resource, error=f"Registry build failed: {exc}")
+            return PipelineResult(
+                resource=resource, error=f"Registry build failed: {error_text(exc)}"
+            )
 
         # 3. Execute orchestrator (parallel agent waves)
         try:
-            orchestrator = Orchestrator(registry, max_workers=self._max_workers)
+            orchestrator = Orchestrator(
+                registry, max_workers=self._max_workers, on_progress=self._on_progress
+            )
             agent_results = orchestrator.run(resource)
         except Exception as exc:
             logger.error("Orchestrator failed: %s", exc)
-            return PipelineResult(resource=resource, error=f"Orchestration failed: {exc}")
+            return PipelineResult(
+                resource=resource, error=f"Orchestration failed: {error_text(exc)}"
+            )
 
         token_usage = _aggregate_token_usage(agent_results)
         models_used = _build_models_used(agent_results, registry)
@@ -337,7 +402,7 @@ class Pipeline:
             logger.error("Merge failed: %s", exc)
             return PipelineResult(
                 resource=resource,
-                error=f"Merge failed: {exc}",
+                error=f"Merge failed: {error_text(exc)}",
                 token_usage=token_usage,
                 models_used=models_used,
             )
@@ -501,17 +566,22 @@ class Pipeline:
                 logger.warning("Grounding check failed: %s", exc)
         self._record_guardrail_events(resource, guardrail_events)
 
+        # Under a run deadline, skip the remaining network steps once it has passed.
+        out_of_time = budget is not None and budget.expired
+        if out_of_time:
+            warnings.append("run deadline reached: identifier lookups skipped")
+
         # 5. Post-merge DOI resolution (Crossref) -- runs before identifier
         # enrichment so backfilled creators/publishers still get a chance at
         # ROR/ISNI resolution below.
-        if self._doi_resolver is not None:
+        if self._doi_resolver is not None and not out_of_time:
             try:
                 document = self._doi_resolver.enrich(document)
             except Exception as exc:
                 logger.warning("DOI resolution failed: %s", exc)
 
         # 6. Post-merge identifier enrichment
-        if self._enricher is not None:
+        if self._enricher is not None and not out_of_time:
             try:
                 detected_country = _country_extractor.extract_country(
                     html_content=resource.fetched_content, url=resource.url
@@ -528,7 +598,15 @@ class Pipeline:
             try:
                 from metadata_enricher.enrichers.pid_validator import validate_pids
 
-                pid_checks = validate_pids(document.fields, resolve=self._config.validate_pids_live)
+                guarded: dict[str, Any] = {}
+                if self._options.guard_fetch is not None:
+                    guarded["guard"] = self._options.guard_fetch
+                pid_checks = validate_pids(
+                    document.fields,
+                    resolve=self._config.validate_pids_live
+                    and not (budget is not None and budget.expired),
+                    **guarded,
+                )
                 warnings += [c.problem for c in pid_checks if c.problem is not None]
             except Exception as exc:
                 logger.warning("PID validation failed: %s", exc)
@@ -539,7 +617,10 @@ class Pipeline:
         # whether it has a meaningful conformance check at all (see
         # PipelineConfig.validate_shacl_conformance's own docstring for why
         # this defaults off).
-        if self._config.validate_shacl_conformance:
+        if self._config.validate_shacl_conformance and self._options.guard_fetch is not None:
+            # rdflib fetches any remote @context (http or file) in the document.
+            warnings.append("SHACL check skipped: not available with guarded fetching")
+        elif self._config.validate_shacl_conformance:
             shacl_check = getattr(self._schema, "check_shacl_conformance", None)
             if callable(shacl_check):
                 try:
@@ -581,6 +662,8 @@ class Pipeline:
             with path.open("a", encoding="utf-8") as fh:
                 for event in events:
                     row = {"resource": resource.url or resource.title or "", **event.model_dump()}
+                    if redacting_active():
+                        row.update(resource="[redacted]", value="[redacted]", detail="[redacted]")
                     fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         except OSError as exc:
             logger.warning("Could not write guardrail log %s: %s", log_path, exc)
