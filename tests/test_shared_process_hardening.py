@@ -6,14 +6,16 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import re
 import socket
 import threading
 import time
+import zlib
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs
 
 import httpx
@@ -29,19 +31,26 @@ from metadata_enricher.config.models import (
 )
 from metadata_enricher.enrichers import net_guard
 from metadata_enricher.enrichers import orcid_client as orcid_module
-from metadata_enricher.enrichers.content_fetcher import clean_html_to_text, fetch_page_content
+from metadata_enricher.enrichers.content_fetcher import (
+    _strip_blocks,
+    clean_html_to_text,
+    fetch_page_content,
+)
+from metadata_enricher.enrichers.country_extractor import CountryExtractor, detect_country
 from metadata_enricher.enrichers.crossref_client import CrossrefClient
 from metadata_enricher.enrichers.identifier_resolver import IdentifierResolver
 from metadata_enricher.enrichers.isni_client import ISNIClient
 from metadata_enricher.enrichers.net_guard import BlockedAddressError, FetchGuard, guarded_get
 from metadata_enricher.enrichers.orcid_client import ORCIDClient
+from metadata_enricher.enrichers.pid_validator import validate_pids
 from metadata_enricher.enrichers.ror_client import RORClient
-from metadata_enricher.exporters.dataverse import to_dataverse_json
+from metadata_enricher.exporters.dataverse import _extract_email, to_dataverse_json
 from metadata_enricher.llm import budget as budget_module
+from metadata_enricher.llm import factory
 from metadata_enricher.llm.budget import BudgetExceededError, RunBudget, activate, deadline_hook
 from metadata_enricher.llm.factory import create_llm_client, reset_client_cache
 from metadata_enricher.llm.retry import _is_retryable
-from metadata_enricher.pipeline import Pipeline
+from metadata_enricher.pipeline import Pipeline, _normalize_fallback_org_name
 from metadata_enricher.redaction import redacting
 from metadata_enricher.run_options import OrcidCredentials, RunOptions
 from metadata_enricher.types import (
@@ -417,7 +426,6 @@ def test_connects_to_the_checked_address_despite_rebinding_and_proxies(
         "<" * 200_000,
         "< " * 100_000,
         '="<' * 70_000,
-        ("<form>" + "y" * 100) * 20_000,
     ],
 )
 def test_adversarial_html_is_cleaned_quickly(html: str) -> None:
@@ -637,3 +645,336 @@ def test_orcid_requests_obey_the_deadline(orcid: list[str]) -> None:
     with activate(RunBudget(deadline_seconds=0)):
         assert client.search_person("Ada", "Lovelace")["orcids"] == []
     assert orcid == []
+
+
+# -- Caller and page text must not cause super-linear work --------------------------
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<meta content='" * 40_000,
+        "<meta property='og:locale' " * 20_000,
+        "<meta " + "content='a' " * 40_000,
+        "<meta " + "property='og:locale' content='" * 20_000,
+        "<meta name='geo.country' " + "content=' " * 40_000,
+        "<html lang='" * 40_000,
+        "<html " + "lang='x' " * 40_000,
+    ],
+)
+def test_country_extraction_is_linear(html: str) -> None:
+    start = time.monotonic()
+    CountryExtractor().extract_country(html, "http://example.cl")
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize(
+    ("html", "country"),
+    [
+        ('<meta property="og:locale" content="es_CL">', "CL"),
+        ("<META CONTENT='pt_BR' PROPERTY='og:locale' />", "BR"),
+        ('<meta name="geo.country" content="pe">', "PE"),
+        ('<meta content="AR-B" name="geo.region">', "AR"),
+        ('<html class="x" lang="es-MX">', "MX"),
+        ('<meta property="og:locale" content="es"><html lang="en-US">', "US"),
+        (
+            '<meta content="es_AR" property="og:locale">'
+            '<meta property="og:locale" content="es_CL">',
+            "CL",
+        ),
+    ],
+)
+def test_country_extraction_from_metadata(html: str, country: str) -> None:
+    assert CountryExtractor().extract_from_html(html) == country
+
+
+def test_country_is_detected_once_per_resource() -> None:
+    resource = ResourceDescription(url="http://a.cl", fetched_content="x")
+    extractor = CountryExtractor()
+    with patch.object(extractor, "extract_country", return_value="CL") as extract:
+        assert detect_country(extractor, resource) == "CL"
+        assert detect_country(extractor, resource) == "CL"
+        resource.fetched_content = "y"
+        detect_country(extractor, resource)
+    assert extract.call_count == 2
+    assert "_country_memo" not in resource.model_dump()
+
+
+def test_guarded_run_caps_caller_supplied_content() -> None:
+    resource = ResourceDescription(url="http://a.example", fetched_content="y" * 500)
+    guarded = Pipeline(
+        _config(), options=RunOptions(guard_fetch=FetchGuard(max_content_chars=10))
+    )
+    assert guarded._maybe_fetch_content(resource).fetched_content == "y" * 10
+    assert Pipeline(_config())._maybe_fetch_content(resource).fetched_content == "y" * 500
+
+
+@pytest.mark.parametrize(
+    "html",
+    ["<![x" + "<script>" * 100_000, "<![x" + "<script" * 100_000, "<![x<nav></nav>" * 20_000],
+)
+def test_parse_error_fallback_is_linear(html: str) -> None:
+    start = time.monotonic()
+    _strip_blocks(html)
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a<script>x</script>b",
+        "<SCRIPT type=a>x</script ><Style>y</STYLE>z",
+        "<nav><nav>x</nav>y</nav>",
+        "<script><style>a</style>",
+        "<headerx>a</header>b",
+        "<script",
+    ],
+)
+def test_block_stripping_matches_the_plain_regex(text: str) -> None:
+    plain = re.sub(r"(?is)<(script|style|nav|header|footer|noscript)[^>]*>.*?</\1>", " ", text)
+    assert _strip_blocks(text) == plain
+
+
+def _nested_forms(depth: int) -> str:
+    return "<form>" + ("x" * 300 + "<form>") * (depth - 1) + "tiny-login" + "</form>" * depth
+
+
+def test_form_depth_is_capped_only_when_guarded() -> None:
+    html = _nested_forms(40)
+    # Unguarded: the innermost, short form is dropped like any small widget.
+    assert "tiny-login" not in clean_html_to_text(html, max_len=100_000)
+    page = httpx.Response(200, headers={"content-type": "text/html"}, content=html.encode())
+    with patch("metadata_enricher.enrichers.content_fetcher.guarded_get", return_value=page):
+        guarded = fetch_page_content("http://x.example", guard=FetchGuard(), max_len=100_000)
+    assert guarded is not None and "tiny-login" in guarded
+
+
+def test_nested_forms_are_cheap_when_guarded() -> None:
+    start = time.monotonic()
+    clean_html_to_text(("<form>" + "y" * 100) * 10_000, max_form_depth=32)
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Min - Gobierno de Chile",
+        "Min-gobierno de chile  ",
+        "Min Gobierno de Chile",
+        "Inst (Chile) ",
+        "Inst (CHILE) - Gobierno de Chile",
+        "  Plain  ",
+    ],
+)
+def test_publisher_suffixes_match_the_former_regexes(name: str) -> None:
+    expected = re.sub(r"(?i)\s*-\s*Gobierno de Chile\s*$", "", name)
+    expected = re.sub(r"(?i)\s*\(Chile\)\s*$", "", expected).strip()
+    assert _normalize_fallback_org_name(name) == expected
+
+
+def test_publisher_normalization_and_email_search_are_linear() -> None:
+    start = time.monotonic()
+    _normalize_fallback_org_name(" " * 200_000 + "x")
+    _extract_email("a" * 200_000)
+    _extract_email("a@" * 100_000)
+    assert time.monotonic() - start < 2
+    assert _extract_email("Contact: a.b@x.org; +34 1") == "a.b@x.org"
+
+
+# -- Charsets -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("charset", "body", "expected"),
+    [
+        ("punycode", b"a-" + b"b" * 600_000, "a-bbb"),
+        ("zlib_codec", zlib.compress(b"z" * 10_000_000), None),
+        ("no-such-codec", "caf\u00e9 ".encode() * 50, "caf\u00e9"),
+        ("latin-1", "caf\u00e9 ".encode("latin-1") * 50, "caf\u00e9"),
+    ],
+)
+def test_guarded_decoding_uses_known_charsets_only(
+    charset: str, body: bytes, expected: str | None
+) -> None:
+    page = httpx.Response(
+        200, headers={"content-type": f"text/html; charset={charset}"}, content=body
+    )
+    start = time.monotonic()
+    with patch("metadata_enricher.enrichers.content_fetcher.guarded_get", return_value=page):
+        text = fetch_page_content("http://x.example", guard=FetchGuard())
+    assert time.monotonic() - start < 2
+    if expected is not None:
+        assert text is not None and text.startswith(expected)
+    else:
+        assert text is None or "zzzz" not in text
+
+
+# -- Bounded steps ------------------------------------------------------------------
+
+
+class _Mutating:
+    """Writes into what it is given, then stalls."""
+
+    def __init__(self, release: threading.Event) -> None:
+        self.release = release
+
+    def enrich(self, document: MetadataDocument, **kwargs: Any) -> MetadataDocument:
+        document.set_field("schema:name", "half-done")
+        self.release.wait(10)
+        return document
+
+
+@pytest.mark.parametrize("step", ["identifier_enricher", "doi_resolver", "pids"])
+def test_each_lookup_step_is_bounded_and_works_on_a_copy(step: str) -> None:
+    release = threading.Event()
+
+    def slow_pids(*args: Any, **kwargs: Any) -> list[object]:
+        release.wait(10)
+        return []
+
+    kwargs: dict[str, Any] = {} if step == "pids" else {step: _Mutating(release)}
+    with (
+        patch("metadata_enricher.pipeline.Orchestrator.run", return_value=_RESULTS),
+        patch("metadata_enricher.pipeline.create_llm_client", lambda *a, **k: object()),
+        patch(
+            "metadata_enricher.enrichers.pid_validator.validate_pids",
+            slow_pids if step == "pids" else lambda *a, **k: [],
+        ),
+    ):
+        start = time.monotonic()
+        result = Pipeline(_config(), options=RunOptions(deadline_seconds=0.3), **kwargs).run(
+            _Source()
+        )[0]
+    release.set()
+    assert time.monotonic() - start < 3
+    assert result.document is not None and result.document.get_field("schema:name") == "t"  # not "half-done"
+    assert result.alive_workers == ["gema-enrich"]
+
+
+def test_content_fetch_is_bounded_as_a_whole() -> None:
+    release = threading.Event()
+
+    def slow(*args: Any, **kwargs: Any) -> str:
+        release.wait(10)
+        return "late"
+
+    options = RunOptions(deadline_seconds=0.3, guard_fetch=FetchGuard())
+    with (
+        patch("metadata_enricher.enrichers.content_fetcher.fetch_page_content", slow),
+        patch("metadata_enricher.pipeline.Orchestrator.run", return_value=_RESULTS),
+        patch("metadata_enricher.pipeline.create_llm_client", lambda *a, **k: object()),
+    ):
+        start = time.monotonic()
+        result = Pipeline(_config(enable_content_fetch=True), options=options).run(_Source())[0]
+    release.set()
+    assert time.monotonic() - start < 3
+    assert result.resource.fetched_content is None
+
+
+def test_dataverse_export_is_bounded_by_the_deadline() -> None:
+    release = threading.Event()
+
+    class Slow:
+        model = "m"
+
+        def complete(self, **kwargs: Any) -> None:
+            release.wait(10)
+
+    budget = RunBudget(deadline_seconds=0.3)
+    start = time.monotonic()
+    with pytest.raises(BudgetExceededError):
+        to_dataverse_json(
+            MetadataDocument(),
+            _export_config(),
+            ProviderConfig(name="p", api_key_env="X"),
+            llm_client=Slow(),  # type: ignore[arg-type]  # fake
+            budget=budget,
+        )
+    release.set()
+    assert time.monotonic() - start < 3
+
+
+# -- Ports, client cache ------------------------------------------------------------
+
+
+def test_page_fetch_and_pid_check_pass_the_allowed_ports() -> None:
+    guard = FetchGuard(allowed_ports=(8080,))
+    ports: list[object] = []
+
+    def fake(url: str, **kwargs: Any) -> httpx.Response:
+        ports.append(kwargs.get("allowed_ports"))
+        return httpx.Response(404)
+
+    doc = {"schema:identifier": {"schema:propertyID": "DOI", "schema:value": "10.5281/x"}}
+    with (
+        patch("metadata_enricher.enrichers.content_fetcher.guarded_get", fake),
+        patch("metadata_enricher.enrichers.pid_validator.guarded_get", fake),
+    ):
+        fetch_page_content("http://x.example", guard=guard)
+        validate_pids(doc, guard=guard)
+    assert ports == [(8080,), (8080,)]
+
+
+def test_budgeted_clients_stay_out_of_the_client_cache(llm: _Echo) -> None:
+    create_llm_client(
+        llm.provider, "m", api_key=KEY, use_cache=False, budget=RunBudget(max_llm_requests=1)
+    )
+    assert factory._client_cache == {}
+
+
+def test_isolated_client_is_cached_separately(llm: _Echo) -> None:
+    plain = create_llm_client(llm.provider, "m", api_key=KEY, use_cache=False)
+    isolated = create_llm_client(
+        llm.provider, "m", api_key=KEY, use_cache=False, require_api_key=True
+    )
+    assert plain is not isolated
+
+
+# -- ORCID and abandoned fetches ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("error", "latched"),
+    [
+        (httpx.ReadTimeout("t"), False),
+        (BudgetExceededError("run deadline exceeded"), False),
+        (httpx.ConnectError("c"), True),
+    ],
+)
+def test_orcid_token_timeout_is_not_remembered(error: httpx.HTTPError, latched: bool) -> None:
+    http = MagicMock()
+    http.post.side_effect = error
+    client = ORCIDClient(http_client=http, client_id="i", client_secret="s")
+    client.search_person("Ada", "Lovelace")
+    client.search_person("Ada", "Lovelace")
+    assert http.post.call_count == (1 if latched else 2)
+
+
+def test_abandoned_fetch_thread_ends_while_headers_trickle() -> None:
+    listener = socket.create_server(("127.0.0.1", 0))
+    stop = threading.Event()
+
+    def serve() -> None:
+        connection, _ = listener.accept()
+        with connection:
+            try:
+                connection.sendall(b"HTTP/1.1 200 OK\r\nX: ")
+                while not stop.wait(0.05):
+                    connection.sendall(b"a")
+            except OSError:
+                pass
+
+    threading.Thread(target=serve, daemon=True).start()
+    budget = RunBudget(deadline_seconds=30)
+    try:
+        with (
+            patch.object(net_guard, "is_blocked_address", lambda a: False),
+            activate(budget),
+            pytest.raises(httpx.TimeoutException),
+        ):
+            url = f"http://127.0.0.1:{listener.getsockname()[1]}/"
+            guarded_get(url, allowed_ports=None, total_timeout=0.3, timeout=10)
+        assert budget.alive_workers() == []
+    finally:
+        stop.set()
+        listener.close()
