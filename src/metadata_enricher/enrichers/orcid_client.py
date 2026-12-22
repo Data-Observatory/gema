@@ -44,7 +44,12 @@ class ORCIDClient:
         timeout: float = 30.0,
         use_env: bool = True,
     ) -> None:
-        self._client = http_client or httpx.Client(event_hooks={"request": [deadline_hook]}, timeout=timeout, follow_redirects=True)
+        self._client = http_client or httpx.Client(
+            event_hooks={"request": [deadline_hook]},
+            timeout=timeout,
+            follow_redirects=True,
+            trust_env=use_env,  # a caller's secret does not go through env proxies
+        )
         self._client_id = client_id or (os.environ.get("ORCID_CLIENT_ID") if use_env else None)
         self._client_secret = client_secret or (
             os.environ.get("ORCID_CLIENT_SECRET") if use_env else None

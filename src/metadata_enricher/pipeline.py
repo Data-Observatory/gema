@@ -268,10 +268,19 @@ class Pipeline:
                 else None
             )
             private: dict[str, Any] = {}
-            if not self._options.use_server_orcid:
+            own_orcid = self._options.orcid_credentials
+            if own_orcid is not None or not self._options.use_server_orcid:
                 from metadata_enricher.enrichers.orcid_client import ORCIDClient
 
-                private["orcid_client"] = ORCIDClient(use_env=False)
+                private["orcid_client"] = (
+                    ORCIDClient(use_env=False)
+                    if own_orcid is None
+                    else ORCIDClient(
+                        client_id=own_orcid.client_id,
+                        client_secret=own_orcid.client_secret.get_secret_value(),
+                        use_env=False,
+                    )
+                )
             if not self._options.share_identifier_cache:
                 private["use_cache"] = False
             self._enricher = IdentifierEnricher(

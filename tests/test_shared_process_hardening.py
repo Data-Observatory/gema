@@ -14,10 +14,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 import httpx
 import openai
 import pytest
+from pydantic import SecretStr
 
 from metadata_enricher.config.models import (
     AgentConfig,
@@ -26,6 +28,7 @@ from metadata_enricher.config.models import (
     ProviderConfig,
 )
 from metadata_enricher.enrichers import net_guard
+from metadata_enricher.enrichers import orcid_client as orcid_module
 from metadata_enricher.enrichers.content_fetcher import clean_html_to_text, fetch_page_content
 from metadata_enricher.enrichers.crossref_client import CrossrefClient
 from metadata_enricher.enrichers.identifier_resolver import IdentifierResolver
@@ -40,7 +43,7 @@ from metadata_enricher.llm.factory import create_llm_client, reset_client_cache
 from metadata_enricher.llm.retry import _is_retryable
 from metadata_enricher.pipeline import Pipeline
 from metadata_enricher.redaction import redacting
-from metadata_enricher.run_options import RunOptions
+from metadata_enricher.run_options import OrcidCredentials, RunOptions
 from metadata_enricher.types import (
     AgentResult,
     GuardrailEvent,
@@ -539,3 +542,98 @@ def test_dataverse_export_spends_only_its_budget() -> None:
         assert server.hits == 2
     finally:
         server.httpd.shutdown()
+
+
+# -- Bring-your-own ORCID credentials -----------------------------------------------
+
+
+class _Orcid(BaseHTTPRequestHandler):
+    seen: list[str] = []
+
+    def _reply(self, body: dict[str, Any], status: int = 200) -> None:
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self) -> None:  # noqa: N802
+        form = parse_qs(self.rfile.read(int(self.headers["content-length"])).decode())
+        cid = form["client_id"][0]
+        type(self).seen.append(f"token {cid} {form['client_secret'][0]}")
+        if cid == "bad":
+            self._reply({"error": form["client_secret"][0]}, 401)
+        else:
+            self._reply({"access_token": f"tok-{cid}"})
+
+    def do_GET(self) -> None:  # noqa: N802
+        type(self).seen.append(f"search {self.headers['authorization']}")
+        self._reply({"result": [], "num-found": 0})
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def orcid(monkeypatch: pytest.MonkeyPatch, operator_env: None) -> Iterator[list[str]]:
+    """A local ORCID; server credentials and proxies are set and must be ignored."""
+    monkeypatch.setenv("ORCID_CLIENT_ID", "server-id")
+    monkeypatch.setenv("ORCID_CLIENT_SECRET", "server-secret")
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Orcid)
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    monkeypatch.setattr(orcid_module, "TOKEN_URL", f"{base}/token")
+    monkeypatch.setattr(orcid_module, "BASE_URL", base)
+    _Orcid.seen = []
+    yield _Orcid.seen
+    httpd.shutdown()
+
+
+def _orcid_of(credentials: OrcidCredentials | None) -> ORCIDClient:
+    options = RunOptions.public_service({}, orcid_credentials=credentials)
+    pipeline: Any = Pipeline(_config(enable_identifier_enrichment=True), options=options)
+    return pipeline._enricher._resolver._orcid  # type: ignore[no-any-return]
+
+
+def test_each_run_uses_only_its_own_orcid_credentials(orcid: list[str]) -> None:
+    for who in ("alice", "bob"):
+        client = _orcid_of(OrcidCredentials(who, SecretStr(f"{who}-secret")))
+        client.search_person("Ada", "Lovelace")
+    assert orcid == [
+        "token alice alice-secret",
+        "search Bearer tok-alice",
+        "token bob bob-secret",
+        "search Bearer tok-bob",
+    ]
+    assert not _orcid_of(None).enabled
+    assert len(orcid) == 4
+
+
+@pytest.mark.parametrize(
+    ("client_id", "secret"),
+    [("id", ""), ("", "s"), ("id", "  "), ("  ", "s"), (None, "s"), ("id", None)],
+)
+def test_incomplete_orcid_credentials_fail_closed(client_id: Any, secret: Any) -> None:
+    with pytest.raises(ValueError, match="both a client id and a client secret"):
+        OrcidCredentials(client_id, secret)
+
+
+def test_orcid_secret_stays_out_of_repr_and_logs(
+    orcid: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    credentials = OrcidCredentials("bad", "very-secret")
+    options = RunOptions.public_service({}, orcid_credentials=credentials)
+    assert "very-secret" not in repr(credentials) + repr(options) + str(options)
+    with caplog.at_level(logging.DEBUG):
+        _orcid_of(credentials).search_person("Ada", "Lovelace")
+        with redacting():
+            _orcid_of(credentials).search_person("Ada", "Lovelace")
+    assert "very-secret" not in caplog.text and "server-secret" not in caplog.text
+
+
+def test_orcid_requests_obey_the_deadline(orcid: list[str]) -> None:
+    client = _orcid_of(OrcidCredentials("alice", "s"))
+    with activate(RunBudget(deadline_seconds=0)):
+        assert client.search_person("Ada", "Lovelace")["orcids"] == []
+    assert orcid == []
