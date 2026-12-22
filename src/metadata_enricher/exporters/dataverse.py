@@ -35,14 +35,16 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml
 from pydantic import BaseModel, ConfigDict
 
 from metadata_enricher.config.models import DataverseExportConfig, ProviderConfig
 from metadata_enricher.llm.base import LLMClient
+from metadata_enricher.llm.budget import RunBudget, activate, current_budget, run_bounded
 from metadata_enricher.llm.factory import create_llm_client
+from metadata_enricher.redaction import SafeError, describe_error, redacting, redacting_active
 from metadata_enricher.types import (
     MetadataDocument,
     TokenUsage,
@@ -208,8 +210,11 @@ _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 def _extract_email(raw: str | None) -> str | None:
     if not raw:
         return None
-    match = _EMAIL_RE.search(raw)
-    return match.group(0) if match else None
+    # Token by token around each "@": searching the whole text is quadratic.
+    for token in raw.split():
+        if "@" in token and len(token) <= 1000 and (match := _EMAIL_RE.search(token)):
+            return match.group(0)
+    return None
 
 
 def _build_dataset_contact(
@@ -345,12 +350,22 @@ def _build_alternative_url(document: MetadataDocument) -> dict[str, Any] | None:
     return None
 
 
+class SubjectClassificationError(RuntimeError, SafeError):
+    """The classification call failed while redacting; carries no provider text."""
+
+
 def classify_subject(
     document: MetadataDocument,
     export_config: DataverseExportConfig,
     provider: ProviderConfig,
     *,
     llm_client: LLMClient | None = None,
+    api_key: str | None = None,
+    require_api_key: bool = False,
+    use_cache: bool = True,
+    use_client_cache: bool = True,
+    budget: RunBudget | None = None,
+    redact_errors: bool = False,
 ) -> tuple[str, TokenUsage]:
     """One LLM call, constrained to SUBJECT_CATEGORIES via a real enum
     response_model (Instructor validates the choice, not a hopeful string
@@ -374,21 +389,44 @@ def classify_subject(
     }.items():
         prompt = prompt.replace("{" + key + "}", val)
 
-    client: LLMClient = llm_client if llm_client is not None else create_llm_client(
-        provider,
-        model=agent.model or provider.name,
-        temperature=agent.temperature,
-        extra_body=agent.extra_body,
-    )
+    budget = budget or current_budget()
+    with redacting(redact_errors), activate(budget):
+        client: LLMClient = llm_client if llm_client is not None else create_llm_client(
+            provider,
+            model=agent.model or provider.name,
+            temperature=agent.temperature,
+            extra_body=agent.extra_body,
+            api_key=api_key,
+            require_api_key=require_api_key,
+            use_cache=use_cache,
+            use_client_cache=use_client_cache,
+            budget=budget,
+        )
 
-    complete_with_usage = getattr(client, "complete_with_usage", None)
-    if complete_with_usage is not None:
-        result, usage = complete_with_usage(prompt=prompt, response_model=_SubjectClassification)
-    else:
-        result = client.complete(prompt=prompt, response_model=_SubjectClassification)
-        usage = TokenUsage()
+        def invoke() -> tuple[BaseModel, TokenUsage]:
+            complete_with_usage = getattr(client, "complete_with_usage", None)
+            if complete_with_usage is not None:
+                return cast(
+                    "tuple[BaseModel, TokenUsage]",
+                    complete_with_usage(prompt=prompt, response_model=_SubjectClassification),
+                )
+            return (
+                client.complete(prompt=prompt, response_model=_SubjectClassification),
+                TokenUsage(),
+            )
 
-    return result.subject.value, usage
+        try:
+            # A trickled answer outlasts per-request timeouts.
+            result, usage = run_bounded(invoke, "gema-subject")
+        except Exception as exc:
+            if not redacting_active():
+                raise
+            # "from None": a traceback of the provider's error would quote it again.
+            raise SubjectClassificationError(
+                f"Subject classification failed: {describe_error(exc)}"
+            ) from None
+
+    return cast(_SubjectClassification, result).subject.value, usage
 
 
 def to_dataverse_json(
@@ -399,6 +437,12 @@ def to_dataverse_json(
     llm_client: LLMClient | None = None,
     license_name: str = "CC0 1.0",
     license_uri: str = "http://creativecommons.org/publicdomain/zero/1.0",
+    api_key: str | None = None,
+    require_api_key: bool = False,
+    use_cache: bool = True,
+    use_client_cache: bool = True,
+    budget: RunBudget | None = None,
+    redact_errors: bool = False,
 ) -> DataverseExportResult:
     """Convert *document* into a dict ready to POST to
     ``/api/dataverses/{alias}/datasets`` — the exact shape
@@ -432,7 +476,18 @@ def to_dataverse_json(
     alternative_url = _build_alternative_url(document)
 
     if export_config.enabled and provider is not None:
-        subject, token_usage = classify_subject(document, export_config, provider, llm_client=llm_client)
+        subject, token_usage = classify_subject(
+            document,
+            export_config,
+            provider,
+            llm_client=llm_client,
+            api_key=api_key,
+            require_api_key=require_api_key,
+            use_cache=use_cache,
+            use_client_cache=use_client_cache,
+            budget=budget,
+            redact_errors=redact_errors,
+        )
     else:
         if export_config.enabled and provider is None:
             warnings.append("subject classification enabled but no provider given — defaulting to 'Other'")

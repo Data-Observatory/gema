@@ -7,8 +7,9 @@ import logging
 import time
 from typing import Any, cast
 
-from metadata_enricher.enrichers.country_extractor import CountryExtractor
+from metadata_enricher.enrichers.country_extractor import CountryExtractor, detect_country
 from metadata_enricher.llm.base import LLMClient
+from metadata_enricher.redaction import Safe, error_text
 from metadata_enricher.schemas.base import Schema
 from metadata_enricher.types import AgentResult, ResourceDescription, TokenUsage
 
@@ -65,9 +66,7 @@ class BaseAgent:
         # Deterministic hint from the URL/HTML — cheaper and more reliable
         # than asking the LLM to guess a country from context. An explicit
         # detected_country in the input (via model_extra below) still wins.
-        detected_country = _country_extractor.extract_country(
-            html_content=resource.fetched_content, url=resource.url
-        )
+        detected_country = detect_country(_country_extractor, resource)
         d["detected_country"] = detected_country or ""
 
         if resource.model_extra:
@@ -92,7 +91,9 @@ class BaseAgent:
         depends_on wasn't declared.
         """
         started = time.monotonic()
-        logger.info("Agent '%s' starting (fields: %s)", self._name, ", ".join(self._fields))
+        logger.info(
+            "Agent '%s' starting (fields: %s)", Safe(self._name), Safe(", ".join(self._fields))
+        )
         try:
             resource_dict = self._build_resource_dict(resource)
             formatted = self._prompt
@@ -174,14 +175,15 @@ class BaseAgent:
             elapsed = time.monotonic() - started
             logger.info(
                 "Agent '%s' finished in %.1fs (%d tokens)",
-                self._name,
+                Safe(self._name),
                 elapsed,
                 token_usage.total_tokens,
             )
             return agent_results
         except Exception as exc:
             elapsed = time.monotonic() - started
-            logger.error("Agent '%s' failed after %.1fs: %s", self._name, elapsed, exc)
+            logger.error("Agent '%s' failed after %.1fs: %s", Safe(self._name), elapsed, exc)
+            message = error_text(exc)
             return [
-                AgentResult(field_name=field_name, error=str(exc)) for field_name in self._fields
+                AgentResult(field_name=field_name, error=message) for field_name in self._fields
             ]

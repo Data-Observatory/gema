@@ -31,6 +31,8 @@ the *root cause* instead of blanket-rejecting every InstructorRetryException.
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 import httpx
@@ -38,15 +40,18 @@ import openai
 import pydantic
 from pydantic import BaseModel, ConfigDict
 from tenacity import (
+    RetryCallState,
     Retrying,
     retry_if_exception,
     stop_after_attempt,
     wait_exponential,
     wait_random,
 )
+from tenacity.stop import stop_base
 from tenacity.wait import wait_base
 
 from metadata_enricher.llm.base import LLMClient
+from metadata_enricher.llm.budget import BudgetExceededError, RunBudget
 from metadata_enricher.types import TokenUsage
 
 if TYPE_CHECKING:
@@ -118,10 +123,15 @@ class RetryableLLMClient:
     errors propagate immediately.
     """
 
-    def __init__(self, inner: LLMClient, config: RetryConfig | None = None) -> None:
+    def __init__(
+        self,
+        inner: LLMClient,
+        config: RetryConfig | None = None,
+        budget: RunBudget | None = None,
+    ) -> None:
         self._inner = inner
         self._config = config if config is not None else RetryConfig()
-        self._retrying = self._build_retrying(self._config)
+        self._retrying = self._build_retrying(self._config, budget)
 
     @property
     def model(self) -> str:
@@ -250,7 +260,7 @@ class RetryableLLMClient:
         raise RuntimeError("unreachable")
 
     @staticmethod
-    def _build_retrying(config: RetryConfig) -> Retrying:
+    def _build_retrying(config: RetryConfig, budget: RunBudget | None = None) -> Retrying:
         """Build a ``tenacity`` retry controller from a ``RetryConfig``."""
         wait: wait_base = wait_exponential(
             multiplier=config.initial_wait,
@@ -259,12 +269,32 @@ class RetryableLLMClient:
         if config.jitter:
             wait = wait + wait_random(0, config.initial_wait)
 
+        stop: stop_base = stop_after_attempt(config.max_retries + 1)
+        sleep: Callable[[float], None] = time.sleep
+        if budget is not None:
+            stop = stop | _stop_when_exhausted(budget)
+
+            def sleep(seconds: float) -> None:
+                remaining = budget.remaining()
+                time.sleep(seconds if remaining is None else min(seconds, remaining))
+
         return Retrying(
-            stop=stop_after_attempt(config.max_retries + 1),
+            stop=stop,
+            sleep=sleep,
             wait=wait,
             retry=retry_if_exception(lambda exc: _is_retryable(exc, config.retry_on_status)),
             reraise=True,
         )
+
+
+class _stop_when_exhausted(stop_base):
+    """Stop retrying (and do not sleep first) once no further request can be made."""
+
+    def __init__(self, budget: RunBudget) -> None:
+        self._budget = budget
+
+    def __call__(self, retry_state: RetryCallState) -> bool:
+        return self._budget.exhausted
 
 
 def _is_retryable(exc: BaseException, retry_on_status: list[int]) -> bool:
@@ -272,6 +302,15 @@ def _is_retryable(exc: BaseException, retry_on_status: list[int]) -> bool:
 
     Validation errors and non-429 client errors are *not* retryable.
     """
+    # The SDK and Instructor wrap a refused request in their own transport errors.
+    cause_chain: BaseException | None = exc
+    for _ in range(10):
+        if cause_chain is None:
+            break
+        if isinstance(cause_chain, BudgetExceededError):
+            return False
+        cause_chain = cause_chain.__cause__
+
     # InstructorRetryException conflates two very different situations —
     # unwrap to the root cause (see module docstring) rather than guessing.
     if isinstance(exc, InstructorRetryException):

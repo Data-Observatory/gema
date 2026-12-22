@@ -6,10 +6,12 @@ import hashlib
 import logging
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import diskcache
 
+from metadata_enricher.llm.budget import current_budget
+from metadata_enricher.paths import cache_root
 from metadata_enricher.enrichers.fuzzy_matcher import match_organization, normalize_org_name
 from metadata_enricher.enrichers.identifier_overrides import IdentifierOverrides
 from metadata_enricher.enrichers.identifier_types import IdentifierMatch
@@ -25,7 +27,6 @@ from metadata_enricher.enrichers.ror_client import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CACHE_DIR = Path.home() / ".cache" / "gema" / "identifiers"
 DEFAULT_TTL = timedelta(days=30)
 
 
@@ -71,6 +72,7 @@ class IdentifierResolver:
         cache_ttl: timedelta = DEFAULT_TTL,
         fuzzy_threshold: float = 90.0,
         overrides: IdentifierOverrides | None = None,
+        use_cache: bool = True,
     ) -> None:
         self._ror = ror_client or RORClient()
         self._isni = isni_client or ISNIClient()
@@ -78,10 +80,16 @@ class IdentifierResolver:
         self._threshold = fuzzy_threshold
         self._overrides = overrides
 
-        cache_dir = cache_dir or DEFAULT_CACHE_DIR
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        self._cache: diskcache.Cache = diskcache.Cache(str(cache_dir))
+        self._cache: diskcache.Cache | None = None
         self._cache_ttl = int(cache_ttl.total_seconds())
+        if not use_cache:
+            return
+        try:
+            cache_dir = cache_dir or cache_root() / "identifiers"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            self._cache = diskcache.Cache(str(cache_dir))
+        except Exception as exc:
+            logger.warning("Identifier cache unavailable, continuing without it: %s", exc)
 
     def resolve(self, name: str, country: str | None = None) -> IdentifierMatch | None:
         """Resolve an organization name, optionally boosted by a country hint.
@@ -121,7 +129,7 @@ class IdentifierResolver:
             return None
 
         cache_key = self._make_key("org", normalized, country)
-        cached = self._cache.get(cache_key)
+        cached = self._cache_get(cache_key)
         if cached is not None:
             if cached.get("__negative__"):
                 return None
@@ -149,7 +157,7 @@ class IdentifierResolver:
         if affiliation:
             normalized += f"|{normalize_org_name(affiliation)}"
         cache_key = self._make_key("person", normalized)
-        cached = self._cache.get(cache_key)
+        cached = self._cache_get(cache_key)
         if cached is not None:
             if cached.get("__negative__"):
                 return None
@@ -160,7 +168,8 @@ class IdentifierResolver:
         return result
 
     def close(self) -> None:
-        self._cache.close()
+        if self._cache is not None:
+            self._cache.close()
         self._ror.close()
         self._isni.close()
         self._orcid.close()
@@ -171,11 +180,25 @@ class IdentifierResolver:
     def __exit__(self, *args: object) -> None:
         self.close()
 
+    def _cache_get(self, cache_key: str) -> dict[str, Any] | None:
+        if self._cache is None:
+            return None
+        try:
+            return cast("dict[str, Any] | None", self._cache.get(cache_key))
+        except Exception as exc:
+            logger.warning("Identifier cache read failed: %s", exc)
+            return None
+
     def _store(self, cache_key: str, result: IdentifierMatch | None) -> None:
-        if result is not None:
-            self._cache.set(cache_key, result.model_dump(), expire=self._cache_ttl)
-        else:
-            self._cache.set(cache_key, {"__negative__": True}, expire=self._cache_ttl)
+        # A failure under a run deadline may be the deadline's doing: do not record
+        # it as "no such organization" for later runs.
+        if self._cache is None or (result is None and current_budget() is not None):
+            return
+        value = {"__negative__": True} if result is None else result.model_dump()
+        try:
+            self._cache.set(cache_key, value, expire=self._cache_ttl)
+        except Exception as exc:
+            logger.warning("Identifier cache write failed: %s", exc)
 
     def _make_key(self, kind: str, normalized_name: str, country: str | None = None) -> str:
         # Country folded in so the same org name in two countries never

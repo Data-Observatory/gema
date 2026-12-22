@@ -61,6 +61,14 @@ only when an explicit `api_key=` is passed (Visor's per-session keys). Identical
 return the same client instance. `reset_client_cache()` drops instances (e.g. after a key
 change); `clear_response_cache()` empties the on-disk response cache.
 
+## Run budget (`budget.py`, opt-in)
+
+`create_llm_client(..., budget=RunBudget(...))` turns SDK retries off and routes every HTTP
+request through `budget.llm_request_hook` (counts it, clamps its timeout). A
+`BudgetExceededError` anywhere in the cause chain is never retried. Budgeted clients are never
+put in the client cache. `require_api_key=True` raises `MissingApiKeyError` instead of reading
+the environment.
+
 ## Retry semantics (`retry.py`, `_is_retryable`): CRITICAL
 
 | Exception | Retryable? | Reason |

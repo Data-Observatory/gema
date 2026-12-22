@@ -223,7 +223,35 @@ required.
 | `OPENAI_BASE_URL` | optional | Picked up by the OpenAI SDK for a provider whose `base_url` is `null` |
 | `ORCID_CLIENT_ID` / `ORCID_CLIENT_SECRET` | optional | Only needed for ORCID resolution of personal creators (part of `enable_identifier_enrichment`). Free self-service registration at [orcid.org/developer-tools](https://orcid.org/developer-tools). Unlike ROR/ISNI, ORCID's search API requires a bearer token even for read-only search. Without these, ORCID lookups are silently skipped (never an error) |
 | `GEMA_CONFIG` | optional | Last-resort config path in the search order |
+| `GEMA_CACHE_DIR` | optional | Root of the on-disk caches (LLM responses, identifiers, IANA), default `~/.cache/gema`. Set it where home is read-only (e.g. `/tmp/gema`). If the location cannot be written, GEMA runs without the cache |
 | `VISOR_NATIVE` / `VISOR_PORT` | optional | Visor only: `VISOR_NATIVE=0` serves a web page instead of a native window, on `VISOR_PORT` (default `8080`) |
+
+## Run options for a shared, bring-your-own-key process
+
+Library only (no YAML or CLI flag). The defaults change nothing;
+`Pipeline(config, options=RunOptions.public_service(api_keys={...}))` turns everything on.
+Pass `on_progress=` to `Pipeline` to receive a `ProgressEvent` per wave and per agent.
+
+| `RunOptions` field | Effect |
+|--------------------|--------|
+| `use_response_cache=False` | No LLM response cache (its key omits provider and caller) |
+| `use_client_cache=False` | No process-global client cache (clients hold keys) |
+| `api_keys` | Provider name to key, for this run |
+| `require_explicit_keys` | A missing or blank key fails the resource; the environment is never read for it. LLM clients also ignore `OPENAI_ORG_ID`, `OPENAI_PROJECT_ID`, `OPENAI_BASE_URL` and proxy variables |
+| `max_llm_requests` | Per resource, total LLM HTTP requests across all agents and retry layers (preset: 20) |
+| `deadline_seconds` | Per resource; clamps LLM and HTTP timeouts and abandons unfinished agents (preset: 240) |
+| `guard_fetch=FetchGuard()` | Page fetch and live PID checks reach public addresses on ports 80/443 only, redirects included, with size and HTML-parsing caps, known text charsets only; caller-supplied `fetched_content` is cut to 100,000 characters. Turns off the JS render fallback and the SHACL check |
+| `use_server_orcid=False` | ORCID lookups do not use the server's `ORCID_CLIENT_ID`/`SECRET` (so they are skipped, unless `orcid_credentials` is given) |
+| `orcid_credentials=OrcidCredentials(client_id, client_secret)` | The caller's own ORCID client; the server's is never used instead. A missing or blank half raises `ValueError`, so pass `None` when the caller gave neither. Only used when `enable_identifier_enrichment` is on. Also an argument of `RunOptions.public_service` |
+| `share_identifier_cache=False` | No identifier cache: it holds names from users' records |
+| `redact_errors` | Returned errors and logs carry no provider error text, guardrail values or resource URLs |
+
+Key, cache and budget fields cannot be combined with a custom `llm_factory`. After a run,
+`PipelineResult.budget_exhausted` says why a request was refused, and a non-empty
+`PipelineResult.alive_workers` means threads outlived the deadline: a server should exit the
+process. `to_dataverse_json` takes `api_key`, `require_api_key`, `use_cache` and
+`use_client_cache`, `budget` (a `llm.budget.RunBudget`) and `redact_errors` for the same
+purpose. An `identifier_enricher` you inject yourself is used as is.
 
 ## Full Example
 

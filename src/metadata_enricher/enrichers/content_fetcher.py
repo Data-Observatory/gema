@@ -26,6 +26,7 @@ Appendix B A0 for the evaluation this was built from.
 
 from __future__ import annotations
 
+import codecs
 import logging
 import re
 import shutil
@@ -36,9 +37,14 @@ from pathlib import Path
 
 import httpx
 
+from metadata_enricher.enrichers.net_guard import FetchGuard, guarded_get
+from metadata_enricher.llm.budget import current_budget
+
 logger = logging.getLogger(__name__)
 
-_STRIP_BLOCKS_RE = re.compile(r"(?is)<(script|style|nav|header|footer|noscript)[^>]*>.*?</\1>")
+_BLOCK_NAMES = ("script", "style", "nav", "header", "footer", "noscript")
+_BLOCK_OPEN_RE = re.compile(rf"(?i)<({'|'.join(_BLOCK_NAMES)})")
+_BLOCK_CLOSE_RES = {name: re.compile(rf"(?i)</{name}>") for name in _BLOCK_NAMES}
 _TAG_RE = re.compile(r"(?s)<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
 _BARE_DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
@@ -73,6 +79,9 @@ _SKIP_TAGS = frozenset(
 # philosophy as _MIN_MAIN_TEXT_LEN below, just inverted (small form -> drop,
 # substantial form -> keep).
 _FORM_TAG = "form"
+# Each open <form> is re-joined into its parent on close, so unbounded nesting is
+# quadratic. In guarded mode, deeper forms are treated as part of the enclosing one.
+_MAX_FORM_DEPTH = 32
 _MIN_KEPT_FORM_TEXT_LEN = 200
 # Semantic containers real page content usually lives in on sites that use
 # them -- preferred over the whole page when present and substantial, since
@@ -83,7 +92,26 @@ _MAIN_TAGS = frozenset({"main", "article"})
 # trust (e.g. an empty shell with just a heading) -- falls back to whole-page.
 _MIN_MAIN_TEXT_LEN = 200
 
+# Canonical codec names accepted from a server in guarded mode.
+_TEXT_CHARSETS = frozenset(
+    ["utf-8", "utf-8-sig", "ascii", "utf-16", "utf-16-le", "utf-16-be", "utf-32"]
+    + [f"iso8859-{n}" for n in range(1, 17)]
+    + [f"cp{n}" for n in (874, 932, 949, 950, *range(1250, 1259))]
+    + ["shift_jis", "euc_jp", "iso2022_jp", "gb2312", "gbk", "gb18030", "big5", "euc_kr"]
+    + ["koi8-r", "koi8-u", "mac-roman"]
+)
+
 USER_AGENT = "Mozilla/5.0 (compatible; gema/1.0)"
+
+
+def _strip_tags(text: str) -> str:
+    """``_TAG_RE.sub(" ", text)`` in linear time.
+
+    After the last ">" nothing can match, but the regex would still scan to the end from
+    every "<" there -- quadratic on input like "<<<<...".
+    """
+    end = text.rfind(">") + 1
+    return _TAG_RE.sub(" ", text[:end]) + text[end:]
 
 
 class _MainContentParser(HTMLParser):
@@ -91,8 +119,9 @@ class _MainContentParser(HTMLParser):
     the tree, and separately collects text inside <main>/<article> so callers
     can prefer it over the whole page when it looks substantial."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_form_depth: int | None = None) -> None:
         super().__init__(convert_charrefs=True)
+        self._max_form_depth = max_form_depth
         self._skip_depth = 0
         self._main_depth = 0
         # One buffer list per currently-open <form>, innermost last. Text
@@ -110,11 +139,15 @@ class _MainContentParser(HTMLParser):
         # reverse nesting (<main><form>...) where the form opens inside an
         # already-open main.
         self._form_saw_main_stack: list[bool] = []
+        self._ignored_forms = 0  # open forms beyond _MAX_FORM_DEPTH
         self.all_chunks: list[str] = []
         self.main_chunks: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == _FORM_TAG:
+        limit = self._max_form_depth
+        if tag == _FORM_TAG and limit is not None and len(self._form_stack) >= limit:
+            self._ignored_forms += 1
+        elif tag == _FORM_TAG:
             self._form_stack.append([])
             self._form_saw_main_stack.append(self._main_depth > 0)
         elif tag in _SKIP_TAGS:
@@ -126,7 +159,9 @@ class _MainContentParser(HTMLParser):
         pass  # self-closing tags (e.g. <br/>) never carry text of their own.
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == _FORM_TAG and self._form_stack:
+        if tag == _FORM_TAG and self._ignored_forms:
+            self._ignored_forms -= 1
+        elif tag == _FORM_TAG and self._form_stack:
             form_text = "".join(self._form_stack.pop())
             saw_main = self._form_saw_main_stack.pop()
             if len(form_text.strip()) < _MIN_KEPT_FORM_TEXT_LEN:
@@ -166,22 +201,47 @@ class _MainContentParser(HTMLParser):
         a buffer nothing ever flushes. Reuses handle_endtag's own keep/drop/
         bubble logic by treating end-of-document as an implicit close, same
         as a browser's forgiving HTML parser would."""
+        self._ignored_forms = 0
         while self._form_stack:
             self.handle_endtag(_FORM_TAG)
 
 
-def _extract_relevant_text(html: str) -> str:
+def _strip_blocks(html: str) -> str:
+    """``_STRIP_BLOCKS_RE.sub(" ", html)`` in linear time: the regex rescans to the end
+    from every unclosed opening tag."""
+    pieces: list[str] = []
+    done = position = 0
+    unclosed: set[str] = set()
+    while opening := _BLOCK_OPEN_RE.search(html, position):
+        position = opening.start() + 1
+        name = opening.group(1).lower()
+        if name in unclosed:
+            continue
+        end_of_tag = html.find(">", opening.end())
+        if end_of_tag == -1:
+            break
+        closing = _BLOCK_CLOSE_RES[name].search(html, end_of_tag + 1)
+        if closing is None:
+            unclosed.add(name)
+            continue
+        pieces += (html[done : opening.start()], " ")
+        done = position = closing.end()
+    pieces.append(html[done:])
+    return "".join(pieces)
+
+
+def _extract_relevant_text(html: str, max_form_depth: int | None = None) -> str:
     """Parse *html*, preferring <main>/<article> text over the whole page
     when present and substantial. Falls back to the whole (chrome-stripped)
     page on any parse error or when no substantial main content is found --
     same tolerance contract as the rest of this module (never raises)."""
-    parser = _MainContentParser()
+    parser = _MainContentParser(max_form_depth)
     try:
         parser.feed(html)
         parser.finalize()
     except Exception as exc:  # malformed markup must never break extraction
         logger.debug("HTML parse failed, falling back to regex strip: %s", exc)
-        return _STRIP_BLOCKS_RE.sub(" ", html)
+        return _strip_blocks(html)
 
     main_text = "".join(parser.main_chunks)
     if len(main_text.strip()) >= _MIN_MAIN_TEXT_LEN:
@@ -201,7 +261,9 @@ def _resolve_url(url: str) -> str:
     return url
 
 
-def clean_html_to_text(html: str, max_len: int = 8000) -> str:
+def clean_html_to_text(
+    html: str, max_len: int = 8000, *, max_form_depth: int | None = None
+) -> str:
     """Extract page text (preferring <main>/<article> when substantial, see
     _extract_relevant_text), strip any remaining tags, collapse whitespace,
     truncate to *max_len*.
@@ -212,8 +274,8 @@ def clean_html_to_text(html: str, max_len: int = 8000) -> str:
     specific facts (dates, file links) in whatever text they're given, so
     residual noise is tolerable.
     """
-    text = _extract_relevant_text(html)
-    text = _TAG_RE.sub(" ", text)
+    text = _extract_relevant_text(html, max_form_depth)
+    text = _strip_tags(text)
     text = text.replace("&nbsp;", " ").replace("&amp;", "&")
     text = _WHITESPACE_RE.sub(" ", text).strip()
     return text[:max_len]
@@ -290,12 +352,28 @@ def _fetch_via_obscura(url: str, *, timeout: float, max_len: int) -> str | None:
     return clean_html_to_text(html, max_len=max_len) or None
 
 
+def _decode_capped(response: httpx.Response, max_chars: int) -> str:
+    """Decode at most *max_chars* bytes, with a charset from a fixed list (else UTF-8).
+
+    The server names the charset, and Python's codec registry includes ones that are
+    quadratic (punycode) or expand without limit (zlib_codec).
+    """
+    try:
+        name = codecs.lookup(response.charset_encoding or "utf-8").name
+    except (LookupError, ValueError):
+        name = "utf-8"
+    if name not in _TEXT_CHARSETS:
+        name = "utf-8"
+    return response.content[:max_chars].decode(name, errors="replace")
+
+
 def fetch_page_content(
     url: str,
     *,
     timeout: float = 15.0,
     max_len: int = 8000,
     js_render_fallback: bool = False,
+    guard: FetchGuard | None = None,
 ) -> str | None:
     """Best-effort live fetch + clean of *url*.
 
@@ -312,20 +390,40 @@ def fetch_page_content(
     path a connection error already failed on, so rendering would just
     waste a subprocess timeout on an unreachable host, and rendering a 404
     or a PDF doesn't make it a webpage either way.
+
+    *guard* routes the fetch through net_guard (public addresses only, size cap).
+    The JS render fallback is then off: obscura does its own networking and cannot
+    be guarded.
     """
     if not url:
         return None
+    if guard is not None:
+        js_render_fallback = False
+    budget = current_budget()
     resolved_url = _resolve_url(url)
 
     static_text: str | None = None
     render_eligible = False
     try:
-        response = httpx.get(
-            resolved_url,
-            timeout=timeout,
-            follow_redirects=True,
-            headers={"User-Agent": USER_AGENT},
-        )
+        if budget is not None:
+            timeout = budget.clamp(timeout)
+        if guard is None:
+            response = httpx.get(
+                resolved_url,
+                timeout=timeout,
+                follow_redirects=True,
+                headers={"User-Agent": USER_AGENT},
+            )
+        else:
+            response = guarded_get(
+                resolved_url,
+                timeout=timeout,
+                total_timeout=guard.total_timeout,
+                max_bytes=guard.max_bytes,
+                max_redirects=guard.max_redirects,
+                allowed_ports=guard.allowed_ports,
+                headers={"User-Agent": USER_AGENT},
+            )
     except httpx.TimeoutException as exc:
         logger.warning("fetch timed out for %s: %s", resolved_url, exc)
         render_eligible = True
@@ -343,7 +441,17 @@ def fetch_page_content(
                     "fetch non-HTML content-type for %s: %s", resolved_url, content_type
                 )
             else:
-                static_text = clean_html_to_text(response.text, max_len=max_len) or None
+                if guard is None:
+                    static_text = clean_html_to_text(response.text, max_len=max_len) or None
+                else:  # decoding and parsing time is not covered by any timeout
+                    static_text = (
+                        clean_html_to_text(
+                            _decode_capped(response, guard.max_html_chars),
+                            max_len=max_len,
+                            max_form_depth=_MAX_FORM_DEPTH,
+                        )
+                        or None
+                    )
                 if static_text is None or len(static_text) < _MIN_STATIC_TEXT_LEN:
                     render_eligible = True
 

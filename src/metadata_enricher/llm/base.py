@@ -75,6 +75,8 @@ class LLMConfig(BaseModel):
     timeout: float = 240.0
     extra_body: dict[str, Any] | None = None
     session_header: str | None = None
+    # Take nothing from the environment (org/project ids, base URL, proxies).
+    isolate_env: bool = False
     # Which wire format this client speaks -- "chat_completions" (the
     # universal default every existing client/test predates and stays
     # pinned to) or "responses" (ResponsesLLMClient only). See
