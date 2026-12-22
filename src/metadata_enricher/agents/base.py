@@ -7,7 +7,7 @@ import logging
 import time
 from typing import Any, cast
 
-from metadata_enricher.enrichers.country_extractor import CountryExtractor
+from metadata_enricher.enrichers.country_extractor import CountryExtractor, detect_country
 from metadata_enricher.llm.base import LLMClient
 from metadata_enricher.redaction import Safe, error_text
 from metadata_enricher.schemas.base import Schema
@@ -66,9 +66,7 @@ class BaseAgent:
         # Deterministic hint from the URL/HTML — cheaper and more reliable
         # than asking the LLM to guess a country from context. An explicit
         # detected_country in the input (via model_extra below) still wins.
-        detected_country = _country_extractor.extract_country(
-            html_content=resource.fetched_content, url=resource.url
-        )
+        detected_country = detect_country(_country_extractor, resource)
         d["detected_country"] = detected_country or ""
 
         if resource.model_extra:
