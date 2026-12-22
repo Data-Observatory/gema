@@ -1,0 +1,4 @@
+{
+  "app": "PYTHONPATH=../.. uv run --frozen --extra infra python -m service.infra.app",
+  "output": "../../cdk.out"
+}

@@ -9,3 +9,4 @@
 !config/agents.yaml
 **/__pycache__
 service/tests
+service/infra
