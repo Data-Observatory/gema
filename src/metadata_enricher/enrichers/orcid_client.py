@@ -143,7 +143,8 @@ class ORCIDClient:
             token = cast("dict[str, Any]", response.json()).get("access_token")
         except httpx.HTTPError as exc:
             logger.warning("ORCID OAuth token request failed: %s", exc)
-            self._token_fetch_failed = True
+            # A timeout (the run deadline included) says nothing about the credentials.
+            self._token_fetch_failed = not isinstance(exc, httpx.TimeoutException)
             return None
         if not isinstance(token, str) or not token:
             logger.warning("ORCID OAuth token response missing access_token")

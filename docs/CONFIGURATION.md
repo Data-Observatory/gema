@@ -240,7 +240,7 @@ Pass `on_progress=` to `Pipeline` to receive a `ProgressEvent` per wave and per 
 | `require_explicit_keys` | A missing or blank key fails the resource; the environment is never read for it. LLM clients also ignore `OPENAI_ORG_ID`, `OPENAI_PROJECT_ID`, `OPENAI_BASE_URL` and proxy variables |
 | `max_llm_requests` | Per resource, total LLM HTTP requests across all agents and retry layers (preset: 20) |
 | `deadline_seconds` | Per resource; clamps LLM and HTTP timeouts and abandons unfinished agents (preset: 240) |
-| `guard_fetch=FetchGuard()` | Page fetch and live PID checks reach public addresses on ports 80/443 only, redirects included, with size and HTML-parsing caps. Turns off the JS render fallback and the SHACL check |
+| `guard_fetch=FetchGuard()` | Page fetch and live PID checks reach public addresses on ports 80/443 only, redirects included, with size and HTML-parsing caps, known text charsets only; caller-supplied `fetched_content` is cut to 100,000 characters. Turns off the JS render fallback and the SHACL check |
 | `use_server_orcid=False` | ORCID lookups do not use the server's `ORCID_CLIENT_ID`/`SECRET` (so they are skipped, unless `orcid_credentials` is given) |
 | `orcid_credentials=OrcidCredentials(client_id, client_secret)` | The caller's own ORCID client; the server's is never used instead. A missing or blank half raises `ValueError`, so pass `None` when the caller gave neither. Only used when `enable_identifier_enrichment` is on. Also an argument of `RunOptions.public_service` |
 | `share_identifier_cache=False` | No identifier cache: it holds names from users' records |

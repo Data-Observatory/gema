@@ -35,14 +35,14 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml
 from pydantic import BaseModel, ConfigDict
 
 from metadata_enricher.config.models import DataverseExportConfig, ProviderConfig
 from metadata_enricher.llm.base import LLMClient
-from metadata_enricher.llm.budget import RunBudget, activate, current_budget
+from metadata_enricher.llm.budget import RunBudget, activate, current_budget, run_bounded
 from metadata_enricher.llm.factory import create_llm_client
 from metadata_enricher.redaction import SafeError, describe_error, redacting, redacting_active
 from metadata_enricher.types import (
@@ -210,8 +210,11 @@ _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 def _extract_email(raw: str | None) -> str | None:
     if not raw:
         return None
-    match = _EMAIL_RE.search(raw)
-    return match.group(0) if match else None
+    # Token by token around each "@": searching the whole text is quadratic.
+    for token in raw.split():
+        if "@" in token and len(token) <= 1000 and (match := _EMAIL_RE.search(token)):
+            return match.group(0)
+    return None
 
 
 def _build_dataset_contact(
@@ -399,15 +402,22 @@ def classify_subject(
             use_client_cache=use_client_cache,
             budget=budget,
         )
-        try:
+
+        def invoke() -> tuple[BaseModel, TokenUsage]:
             complete_with_usage = getattr(client, "complete_with_usage", None)
             if complete_with_usage is not None:
-                result, usage = complete_with_usage(
-                    prompt=prompt, response_model=_SubjectClassification
+                return cast(
+                    "tuple[BaseModel, TokenUsage]",
+                    complete_with_usage(prompt=prompt, response_model=_SubjectClassification),
                 )
-            else:
-                result = client.complete(prompt=prompt, response_model=_SubjectClassification)
-                usage = TokenUsage()
+            return (
+                client.complete(prompt=prompt, response_model=_SubjectClassification),
+                TokenUsage(),
+            )
+
+        try:
+            # A trickled answer outlasts per-request timeouts.
+            result, usage = run_bounded(invoke, "gema-subject")
         except Exception as exc:
             if not redacting_active():
                 raise
@@ -416,7 +426,7 @@ def classify_subject(
                 f"Subject classification failed: {describe_error(exc)}"
             ) from None
 
-    return result.subject.value, usage
+    return cast(_SubjectClassification, result).subject.value, usage
 
 
 def to_dataverse_json(

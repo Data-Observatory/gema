@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
 from openai import DefaultHttpxClient, OpenAI
@@ -101,6 +101,36 @@ class RunBudget:
         outlived the deadline: a shared server should exit the process."""
         with self._lock:
             return [t.name for t in self._workers if t.is_alive()]
+
+
+_T = TypeVar("_T")
+
+
+def run_bounded(call: Callable[[], _T], name: str = "gema-enrich") -> _T:
+    """Run *call*, but give up when the run deadline passes.
+
+    Per-request timeouts do not bound a server that trickles its answer, or a chain of
+    requests. The abandoned thread is reported by ``RunBudget.alive_workers()``, so *call*
+    must not mutate anything the caller keeps using. Without a deadline, just calls it.
+    """
+    budget = current_budget()
+    if budget is None or budget.deadline is None:
+        return call()
+    done: list[_T] = []
+    failed: list[Exception] = []
+
+    def work() -> None:
+        try:
+            done.append(call())
+        except Exception as exc:  # re-raised on the calling thread
+            failed.append(exc)
+
+    budget.spawn(work, name).join(budget.remaining())
+    if failed:
+        raise failed[0]
+    if not done:
+        raise budget._refuse("run deadline exceeded")
+    return done[0]
 
 
 _current: contextvars.ContextVar[RunBudget | None] = contextvars.ContextVar(

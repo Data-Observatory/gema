@@ -5,23 +5,21 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import re
-from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal
 
 from metadata_enricher.agents.registry import AgentRegistry, LLMClientFactory
 from metadata_enricher.config.models import PipelineConfig, ProviderConfig, ReasoningEffort
-from metadata_enricher.enrichers.country_extractor import CountryExtractor
+from metadata_enricher.enrichers.country_extractor import CountryExtractor, detect_country
 from metadata_enricher.enrichers.grounding import check_grounding, normalize_text
 from metadata_enricher.enrichers.source_fields import enforce_source_fields
 from metadata_enricher.input_sources.base import InputSource
 from metadata_enricher.llm.base import LLMClient
 from metadata_enricher.llm.budget import (
-    BudgetExceededError,
     RunBudget,
     activate,
     current_budget,
+    run_bounded,
 )
 from metadata_enricher.llm.factory import create_llm_client
 from metadata_enricher.merger import MetadataMerger
@@ -64,13 +62,21 @@ _country_extractor = CountryExtractor()
 # narrow (only the two forms observed in real fixtures) rather than a
 # general free-text cleanup -- see Open Question O-4 in
 # docs/codata_mcp_croissant_cdifspecs.md Appendix B if this needs to grow.
-_TRAILING_GOBIERNO_SUFFIX_RE = re.compile(r"\s*-\s*Gobierno de Chile\s*$", re.IGNORECASE)
-_TRAILING_COUNTRY_PAREN_RE = re.compile(r"\s*\(Chile\)\s*$", re.IGNORECASE)
+_GOBIERNO_SUFFIX = "gobierno de chile"
+_COUNTRY_PAREN = "(chile)"
 
 
 def _normalize_fallback_org_name(name: str) -> str:
-    name = _TRAILING_GOBIERNO_SUFFIX_RE.sub("", name)
-    name = _TRAILING_COUNTRY_PAREN_RE.sub("", name)
+    # Plain string operations: the equivalent "\s*...\s*$" regexes are quadratic on a
+    # caller-supplied publisher full of whitespace.
+    head = name.rstrip()
+    if head[-len(_GOBIERNO_SUFFIX) :].lower() == _GOBIERNO_SUFFIX:
+        before = head[: -len(_GOBIERNO_SUFFIX)].rstrip()
+        if before.endswith("-"):
+            name = before[:-1].rstrip()
+    head = name.rstrip()
+    if head[-len(_COUNTRY_PAREN) :].lower() == _COUNTRY_PAREN:
+        name = head[: -len(_COUNTRY_PAREN)].rstrip()
     return name.strip()
 
 
@@ -133,36 +139,6 @@ def _options_llm_factory(options: RunOptions, budget: RunBudget | None) -> LLMCl
         )
 
     return factory
-
-
-_T = TypeVar("_T")
-
-
-def _bounded(call: Callable[[], _T]) -> _T:
-    """Run *call*, but give up when the run deadline passes.
-
-    Per-request timeouts do not bound a registry that trickles its answer, or a chain of
-    lookups. The abandoned thread is reported by ``RunBudget.alive_workers()``, so *call*
-    must not mutate anything the caller keeps using. Without a deadline, just calls it.
-    """
-    budget = current_budget()
-    if budget is None or budget.deadline is None:
-        return call()
-    done: list[_T] = []
-    failed: list[Exception] = []
-
-    def work() -> None:
-        try:
-            done.append(call())
-        except Exception as exc:  # re-raised on the calling thread
-            failed.append(exc)
-
-    budget.spawn(work, "gema-enrich").join(budget.remaining())
-    if failed:
-        raise failed[0]
-    if not done:
-        raise BudgetExceededError("run deadline exceeded")
-    return done[0]
 
 
 def _aggregate_token_usage(agent_results: list[AgentResult]) -> TokenUsage:
@@ -369,6 +345,11 @@ class Pipeline:
         try/except anyway — defense in depth, since this must never become a
         new way for a single resource's failure to abort the batch.
         """
+        guard = self._options.guard_fetch
+        if guard is not None and len(resource.fetched_content or "") > guard.max_content_chars:
+            # Caller-supplied text is scanned by several steps; bound it like a fetch.
+            capped = (resource.fetched_content or "")[: guard.max_content_chars]
+            resource = resource.model_copy(update={"fetched_content": capped})
         if not self._config.enable_content_fetch:
             return resource
         if resource.fetched_content or not resource.url:
@@ -379,10 +360,10 @@ class Pipeline:
             guarded: dict[str, Any] = {}
             if self._options.guard_fetch is not None:
                 guarded["guard"] = self._options.guard_fetch
-            content = fetch_page_content(
-                resource.url,
-                js_render_fallback=self._config.enable_js_render_fallback,
-                **guarded,
+            url, render = resource.url, self._config.enable_js_render_fallback
+            content = run_bounded(
+                lambda: fetch_page_content(url, js_render_fallback=render, **guarded),
+                "gema-content",
             )
         except Exception as exc:
             logger.warning("Content fetch failed for %s: %s", resource.url, exc)
@@ -417,6 +398,9 @@ class Pipeline:
             return PipelineResult(
                 resource=resource, error=f"Registry build failed: {error_text(exc)}"
             )
+
+        # Computed once here; every agent and the enricher reuse it.
+        detect_country(_country_extractor, resource)
 
         # 3. Execute orchestrator (parallel agent waves)
         try:
@@ -629,18 +613,16 @@ class Pipeline:
         if self._doi_resolver is not None and not out_of_time:
             try:
                 doi_resolver, draft = self._doi_resolver, document.model_copy(deep=True)
-                document = _bounded(lambda: doi_resolver.enrich(draft))
+                document = run_bounded(lambda: doi_resolver.enrich(draft))
             except Exception as exc:
                 logger.warning("DOI resolution failed: %s", exc)
 
         # 6. Post-merge identifier enrichment
         if self._enricher is not None and not out_of_time:
             try:
-                detected_country = _country_extractor.extract_country(
-                    html_content=resource.fetched_content, url=resource.url
-                )
+                detected_country = detect_country(_country_extractor, resource)
                 enricher, draft_ids = self._enricher, document.model_copy(deep=True)
-                document = _bounded(
+                document = run_bounded(
                     lambda: enricher.enrich(draft_ids, country=detected_country)
                 )
             except Exception as exc:
@@ -661,7 +643,7 @@ class Pipeline:
                 live = self._config.validate_pids_live and not (
                     budget is not None and budget.expired
                 )
-                pid_checks = _bounded(lambda: validate_pids(snapshot, resolve=live, **guarded))
+                pid_checks = run_bounded(lambda: validate_pids(snapshot, resolve=live, **guarded))
                 warnings += [c.problem for c in pid_checks if c.problem is not None]
             except Exception as exc:
                 logger.warning("PID validation failed: %s", exc)

@@ -15,6 +15,7 @@ import time
 import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 
@@ -35,7 +36,8 @@ class FetchGuard:
     max_bytes: int = 5_000_000
     max_redirects: int = 5
     total_timeout: float = 30.0
-    max_html_chars: int = 1_000_000  # HTML handed to the text extractor
+    max_html_chars: int = 1_000_000  # HTML decoded and handed to the text extractor
+    max_content_chars: int = 100_000  # caller-supplied fetched_content
     allowed_ports: tuple[int, ...] | None = (80, 443)  # None allows any port
 
 
@@ -45,6 +47,47 @@ class BlockedAddressError(httpx.RequestError):
 
 class ResponseTooLargeError(httpx.RequestError):
     """The response body exceeds the size cap."""
+
+
+class _Abort:
+    """Shuts down a fetch's sockets from another thread. Closing the client does not
+    interrupt a read in progress; shutting the connection down does."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sockets: list[socket.socket] = []
+        self.fired = False
+
+    def trace(self, event: str, info: Mapping[str, Any]) -> None:
+        """httpcore "trace" extension."""
+        if event != "connection.connect_tcp.complete":
+            return
+        sock = info["return_value"].get_extra_info("socket")
+        with self._lock:
+            # A duplicate stays valid when TLS wraps (and detaches) the original.
+            duplicate = sock.dup()
+            self._sockets.append(duplicate)
+            if self.fired:
+                self._shut(duplicate)
+
+    @staticmethod
+    def _shut(sock: socket.socket) -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:  # already closed by the peer
+            pass
+
+    def fire(self) -> None:
+        with self._lock:
+            self.fired = True
+            for sock in self._sockets:
+                self._shut(sock)
+
+    def close(self) -> None:
+        with self._lock:
+            for sock in self._sockets:
+                sock.close()
+            self._sockets.clear()
 
 
 def is_blocked_address(address: str) -> bool:
@@ -118,6 +161,7 @@ def _fetch(
     max_redirects: int,
     read_body: bool,
     allowed_ports: tuple[int, ...] | None,
+    abort: _Abort,
 ) -> httpx.Response:
     for _ in range(max_redirects + 1):
         try:
@@ -146,7 +190,7 @@ def _fetch(
                         "Host": target.netloc.decode("ascii"),
                         "Accept-Encoding": "identity",
                     },
-                    extensions={"sni_hostname": host},
+                    extensions={"sni_hostname": host, "trace": abort.trace},
                 )
                 try:
                     response = client.send(request, stream=True)
@@ -193,6 +237,7 @@ def guarded_get(
     deadline = time.monotonic() + total_timeout
     done: list[httpx.Response] = []
     failed: list[BaseException] = []
+    abort = _Abort()
 
     def work() -> None:
         try:
@@ -206,10 +251,13 @@ def guarded_get(
                     max_redirects,
                     read_body,
                     allowed_ports,
+                    abort,
                 )
             )
         except BaseException as exc:  # handed to the caller below
             failed.append(exc)
+        finally:
+            abort.close()
 
     # A thread, because neither DNS nor a server trickling headers honours a total timeout.
     if budget is not None:
@@ -220,6 +268,10 @@ def guarded_get(
         )
         thread.start()
     thread.join(total_timeout)
+    if thread.is_alive():
+        abort.fire()
+        thread.join(0.5)  # unwinds at once unless it is stuck in DNS
+        raise httpx.ReadTimeout("fetch exceeded its total timeout")
     if failed:
         raise failed[0]
     if not done:
