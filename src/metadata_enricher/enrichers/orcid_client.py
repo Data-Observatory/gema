@@ -42,10 +42,13 @@ class ORCIDClient:
         client_id: str | None = None,
         client_secret: str | None = None,
         timeout: float = 30.0,
+        use_env: bool = True,
     ) -> None:
         self._client = http_client or httpx.Client(event_hooks={"request": [deadline_hook]}, timeout=timeout, follow_redirects=True)
-        self._client_id = client_id or os.environ.get("ORCID_CLIENT_ID")
-        self._client_secret = client_secret or os.environ.get("ORCID_CLIENT_SECRET")
+        self._client_id = client_id or (os.environ.get("ORCID_CLIENT_ID") if use_env else None)
+        self._client_secret = client_secret or (
+            os.environ.get("ORCID_CLIENT_SECRET") if use_env else None
+        )
         self._token: str | None = None
         self._token_fetch_failed = False
 

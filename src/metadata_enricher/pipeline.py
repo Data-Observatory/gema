@@ -6,8 +6,9 @@ import copy
 import json
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from metadata_enricher.agents.registry import AgentRegistry, LLMClientFactory
 from metadata_enricher.config.models import PipelineConfig, ProviderConfig, ReasoningEffort
@@ -16,7 +17,12 @@ from metadata_enricher.enrichers.grounding import check_grounding, normalize_tex
 from metadata_enricher.enrichers.source_fields import enforce_source_fields
 from metadata_enricher.input_sources.base import InputSource
 from metadata_enricher.llm.base import LLMClient
-from metadata_enricher.llm.budget import RunBudget, activate, current_budget
+from metadata_enricher.llm.budget import (
+    BudgetExceededError,
+    RunBudget,
+    activate,
+    current_budget,
+)
 from metadata_enricher.llm.factory import create_llm_client
 from metadata_enricher.merger import MetadataMerger
 from metadata_enricher.orchestrator import Orchestrator, ProgressCallback
@@ -129,6 +135,36 @@ def _options_llm_factory(options: RunOptions, budget: RunBudget | None) -> LLMCl
     return factory
 
 
+_T = TypeVar("_T")
+
+
+def _bounded(call: Callable[[], _T]) -> _T:
+    """Run *call*, but give up when the run deadline passes.
+
+    Per-request timeouts do not bound a registry that trickles its answer, or a chain of
+    lookups. The abandoned thread is reported by ``RunBudget.alive_workers()``, so *call*
+    must not mutate anything the caller keeps using. Without a deadline, just calls it.
+    """
+    budget = current_budget()
+    if budget is None or budget.deadline is None:
+        return call()
+    done: list[_T] = []
+    failed: list[Exception] = []
+
+    def work() -> None:
+        try:
+            done.append(call())
+        except Exception as exc:  # re-raised on the calling thread
+            failed.append(exc)
+
+    budget.spawn(work, "gema-enrich").join(budget.remaining())
+    if failed:
+        raise failed[0]
+    if not done:
+        raise BudgetExceededError("run deadline exceeded")
+    return done[0]
+
+
 def _aggregate_token_usage(agent_results: list[AgentResult]) -> TokenUsage:
     """Sum token usage across agent_results, once per underlying LLM call.
 
@@ -231,8 +267,15 @@ class Pipeline:
                 if config.identifier_overrides_path
                 else None
             )
+            private: dict[str, Any] = {}
+            if not self._options.use_server_orcid:
+                from metadata_enricher.enrichers.orcid_client import ORCIDClient
+
+                private["orcid_client"] = ORCIDClient(use_env=False)
+            if not self._options.share_identifier_cache:
+                private["use_cache"] = False
             self._enricher = IdentifierEnricher(
-                IdentifierResolver(overrides=IdentifierOverrides(overrides_path))
+                IdentifierResolver(overrides=IdentifierOverrides(overrides_path), **private)
             )
 
         # Same explicit-injection-wins, opt-in-only-if-configured pattern as
@@ -576,7 +619,8 @@ class Pipeline:
         # ROR/ISNI resolution below.
         if self._doi_resolver is not None and not out_of_time:
             try:
-                document = self._doi_resolver.enrich(document)
+                doi_resolver, draft = self._doi_resolver, document.model_copy(deep=True)
+                document = _bounded(lambda: doi_resolver.enrich(draft))
             except Exception as exc:
                 logger.warning("DOI resolution failed: %s", exc)
 
@@ -586,7 +630,10 @@ class Pipeline:
                 detected_country = _country_extractor.extract_country(
                     html_content=resource.fetched_content, url=resource.url
                 )
-                document = self._enricher.enrich(document, country=detected_country)
+                enricher, draft_ids = self._enricher, document.model_copy(deep=True)
+                document = _bounded(
+                    lambda: enricher.enrich(draft_ids, country=detected_country)
+                )
             except Exception as exc:
                 logger.warning("Identifier enrichment failed: %s", exc)
 
@@ -601,12 +648,11 @@ class Pipeline:
                 guarded: dict[str, Any] = {}
                 if self._options.guard_fetch is not None:
                     guarded["guard"] = self._options.guard_fetch
-                pid_checks = validate_pids(
-                    document.fields,
-                    resolve=self._config.validate_pids_live
-                    and not (budget is not None and budget.expired),
-                    **guarded,
+                snapshot = copy.deepcopy(document.fields)
+                live = self._config.validate_pids_live and not (
+                    budget is not None and budget.expired
                 )
+                pid_checks = _bounded(lambda: validate_pids(snapshot, resolve=live, **guarded))
                 warnings += [c.problem for c in pid_checks if c.problem is not None]
             except Exception as exc:
                 logger.warning("PID validation failed: %s", exc)

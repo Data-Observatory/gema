@@ -29,6 +29,10 @@ class RunOptions:
     deadline_seconds: float | None = None
     # Guard fetches of user-influenced URLs (disables the JS render and SHACL steps).
     guard_fetch: FetchGuard | None = None
+    # Look up ORCID iDs with the ORCID_CLIENT_ID/SECRET of the server's environment.
+    use_server_orcid: bool = True
+    # Disk cache of identifier lookups, which holds names taken from users' records.
+    share_identifier_cache: bool = True
     # Keep provider error text and user content out of logs and returned errors.
     redact_errors: bool = False
 
@@ -51,6 +55,8 @@ class RunOptions:
             deadline_seconds=deadline_seconds,
             guard_fetch=guard or FetchGuard(),
             redact_errors=True,
+            use_server_orcid=False,
+            share_identifier_cache=False,
         )
 
     @property

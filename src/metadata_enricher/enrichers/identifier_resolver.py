@@ -72,6 +72,7 @@ class IdentifierResolver:
         cache_ttl: timedelta = DEFAULT_TTL,
         fuzzy_threshold: float = 90.0,
         overrides: IdentifierOverrides | None = None,
+        use_cache: bool = True,
     ) -> None:
         self._ror = ror_client or RORClient()
         self._isni = isni_client or ISNIClient()
@@ -80,13 +81,15 @@ class IdentifierResolver:
         self._overrides = overrides
 
         self._cache: diskcache.Cache | None = None
+        self._cache_ttl = int(cache_ttl.total_seconds())
+        if not use_cache:
+            return
         try:
             cache_dir = cache_dir or cache_root() / "identifiers"
             cache_dir.mkdir(parents=True, exist_ok=True)
             self._cache = diskcache.Cache(str(cache_dir))
         except Exception as exc:
             logger.warning("Identifier cache unavailable, continuing without it: %s", exc)
-        self._cache_ttl = int(cache_ttl.total_seconds())
 
     def resolve(self, name: str, country: str | None = None) -> IdentifierMatch | None:
         """Resolve an organization name, optionally boosted by a country hint.

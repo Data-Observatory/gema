@@ -42,7 +42,9 @@ from pydantic import BaseModel, ConfigDict
 
 from metadata_enricher.config.models import DataverseExportConfig, ProviderConfig
 from metadata_enricher.llm.base import LLMClient
+from metadata_enricher.llm.budget import RunBudget, activate, current_budget
 from metadata_enricher.llm.factory import create_llm_client
+from metadata_enricher.redaction import SafeError, describe_error, redacting, redacting_active
 from metadata_enricher.types import (
     MetadataDocument,
     TokenUsage,
@@ -345,6 +347,10 @@ def _build_alternative_url(document: MetadataDocument) -> dict[str, Any] | None:
     return None
 
 
+class SubjectClassificationError(RuntimeError, SafeError):
+    """The classification call failed while redacting; carries no provider text."""
+
+
 def classify_subject(
     document: MetadataDocument,
     export_config: DataverseExportConfig,
@@ -355,6 +361,8 @@ def classify_subject(
     require_api_key: bool = False,
     use_cache: bool = True,
     use_client_cache: bool = True,
+    budget: RunBudget | None = None,
+    redact_errors: bool = False,
 ) -> tuple[str, TokenUsage]:
     """One LLM call, constrained to SUBJECT_CATEGORIES via a real enum
     response_model (Instructor validates the choice, not a hopeful string
@@ -378,23 +386,35 @@ def classify_subject(
     }.items():
         prompt = prompt.replace("{" + key + "}", val)
 
-    client: LLMClient = llm_client if llm_client is not None else create_llm_client(
-        provider,
-        model=agent.model or provider.name,
-        temperature=agent.temperature,
-        extra_body=agent.extra_body,
-        api_key=api_key,
-        require_api_key=require_api_key,
-        use_cache=use_cache,
-        use_client_cache=use_client_cache,
-    )
-
-    complete_with_usage = getattr(client, "complete_with_usage", None)
-    if complete_with_usage is not None:
-        result, usage = complete_with_usage(prompt=prompt, response_model=_SubjectClassification)
-    else:
-        result = client.complete(prompt=prompt, response_model=_SubjectClassification)
-        usage = TokenUsage()
+    budget = budget or current_budget()
+    with redacting(redact_errors), activate(budget):
+        client: LLMClient = llm_client if llm_client is not None else create_llm_client(
+            provider,
+            model=agent.model or provider.name,
+            temperature=agent.temperature,
+            extra_body=agent.extra_body,
+            api_key=api_key,
+            require_api_key=require_api_key,
+            use_cache=use_cache,
+            use_client_cache=use_client_cache,
+            budget=budget,
+        )
+        try:
+            complete_with_usage = getattr(client, "complete_with_usage", None)
+            if complete_with_usage is not None:
+                result, usage = complete_with_usage(
+                    prompt=prompt, response_model=_SubjectClassification
+                )
+            else:
+                result = client.complete(prompt=prompt, response_model=_SubjectClassification)
+                usage = TokenUsage()
+        except Exception as exc:
+            if not redacting_active():
+                raise
+            # "from None": a traceback of the provider's error would quote it again.
+            raise SubjectClassificationError(
+                f"Subject classification failed: {describe_error(exc)}"
+            ) from None
 
     return result.subject.value, usage
 
@@ -411,6 +431,8 @@ def to_dataverse_json(
     require_api_key: bool = False,
     use_cache: bool = True,
     use_client_cache: bool = True,
+    budget: RunBudget | None = None,
+    redact_errors: bool = False,
 ) -> DataverseExportResult:
     """Convert *document* into a dict ready to POST to
     ``/api/dataverses/{alias}/datasets`` — the exact shape
@@ -453,6 +475,8 @@ def to_dataverse_json(
             require_api_key=require_api_key,
             use_cache=use_cache,
             use_client_cache=use_client_cache,
+            budget=budget,
+            redact_errors=redact_errors,
         )
     else:
         if export_config.enabled and provider is None:
