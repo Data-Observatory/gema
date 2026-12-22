@@ -237,17 +237,20 @@ Pass `on_progress=` to `Pipeline` to receive a `ProgressEvent` per wave and per 
 | `use_response_cache=False` | No LLM response cache (its key omits provider and caller) |
 | `use_client_cache=False` | No process-global client cache (clients hold keys) |
 | `api_keys` | Provider name to key, for this run |
-| `require_explicit_keys` | A missing or blank key fails the resource; the environment is never read for it |
+| `require_explicit_keys` | A missing or blank key fails the resource; the environment is never read for it. LLM clients also ignore `OPENAI_ORG_ID`, `OPENAI_PROJECT_ID`, `OPENAI_BASE_URL` and proxy variables |
 | `max_llm_requests` | Per resource, total LLM HTTP requests across all agents and retry layers (preset: 20) |
 | `deadline_seconds` | Per resource; clamps LLM and HTTP timeouts and abandons unfinished agents (preset: 240) |
-| `guard_fetch=FetchGuard()` | Page fetch and live PID checks reach public addresses only, redirects included, with a size cap. Turns off the JS render fallback and the SHACL check |
+| `guard_fetch=FetchGuard()` | Page fetch and live PID checks reach public addresses on ports 80/443 only, redirects included, with size and HTML-parsing caps. Turns off the JS render fallback and the SHACL check |
+| `use_server_orcid=False` | ORCID lookups do not use the server's `ORCID_CLIENT_ID`/`SECRET` (so they are skipped) |
+| `share_identifier_cache=False` | No identifier cache: it holds names from users' records |
 | `redact_errors` | Returned errors and logs carry no provider error text, guardrail values or resource URLs |
 
 Key, cache and budget fields cannot be combined with a custom `llm_factory`. After a run,
 `PipelineResult.budget_exhausted` says why a request was refused, and a non-empty
 `PipelineResult.alive_workers` means threads outlived the deadline: a server should exit the
 process. `to_dataverse_json` takes `api_key`, `require_api_key`, `use_cache` and
-`use_client_cache` for the same purpose.
+`use_client_cache`, `budget` (a `llm.budget.RunBudget`) and `redact_errors` for the same
+purpose. An `identifier_enricher` you inject yourself is used as is.
 
 ## Full Example
 
