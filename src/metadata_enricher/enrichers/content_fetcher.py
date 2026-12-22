@@ -76,6 +76,9 @@ _SKIP_TAGS = frozenset(
 # philosophy as _MIN_MAIN_TEXT_LEN below, just inverted (small form -> drop,
 # substantial form -> keep).
 _FORM_TAG = "form"
+# Each open <form> is re-joined into its parent on close, so unbounded nesting is
+# quadratic. Deeper forms than this are treated as part of the enclosing one.
+_MAX_FORM_DEPTH = 32
 _MIN_KEPT_FORM_TEXT_LEN = 200
 # Semantic containers real page content usually lives in on sites that use
 # them -- preferred over the whole page when present and substantial, since
@@ -87,6 +90,16 @@ _MAIN_TAGS = frozenset({"main", "article"})
 _MIN_MAIN_TEXT_LEN = 200
 
 USER_AGENT = "Mozilla/5.0 (compatible; gema/1.0)"
+
+
+def _strip_tags(text: str) -> str:
+    """``_TAG_RE.sub(" ", text)`` in linear time.
+
+    After the last ">" nothing can match, but the regex would still scan to the end from
+    every "<" there -- quadratic on input like "<<<<...".
+    """
+    end = text.rfind(">") + 1
+    return _TAG_RE.sub(" ", text[:end]) + text[end:]
 
 
 class _MainContentParser(HTMLParser):
@@ -113,11 +126,14 @@ class _MainContentParser(HTMLParser):
         # reverse nesting (<main><form>...) where the form opens inside an
         # already-open main.
         self._form_saw_main_stack: list[bool] = []
+        self._ignored_forms = 0  # open forms beyond _MAX_FORM_DEPTH
         self.all_chunks: list[str] = []
         self.main_chunks: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == _FORM_TAG:
+        if tag == _FORM_TAG and len(self._form_stack) >= _MAX_FORM_DEPTH:
+            self._ignored_forms += 1
+        elif tag == _FORM_TAG:
             self._form_stack.append([])
             self._form_saw_main_stack.append(self._main_depth > 0)
         elif tag in _SKIP_TAGS:
@@ -129,7 +145,9 @@ class _MainContentParser(HTMLParser):
         pass  # self-closing tags (e.g. <br/>) never carry text of their own.
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == _FORM_TAG and self._form_stack:
+        if tag == _FORM_TAG and self._ignored_forms:
+            self._ignored_forms -= 1
+        elif tag == _FORM_TAG and self._form_stack:
             form_text = "".join(self._form_stack.pop())
             saw_main = self._form_saw_main_stack.pop()
             if len(form_text.strip()) < _MIN_KEPT_FORM_TEXT_LEN:
@@ -169,6 +187,7 @@ class _MainContentParser(HTMLParser):
         a buffer nothing ever flushes. Reuses handle_endtag's own keep/drop/
         bubble logic by treating end-of-document as an implicit close, same
         as a browser's forgiving HTML parser would."""
+        self._ignored_forms = 0
         while self._form_stack:
             self.handle_endtag(_FORM_TAG)
 
@@ -216,7 +235,7 @@ def clean_html_to_text(html: str, max_len: int = 8000) -> str:
     residual noise is tolerable.
     """
     text = _extract_relevant_text(html)
-    text = _TAG_RE.sub(" ", text)
+    text = _strip_tags(text)
     text = text.replace("&nbsp;", " ").replace("&amp;", "&")
     text = _WHITESPACE_RE.sub(" ", text).strip()
     return text[:max_len]
@@ -347,6 +366,7 @@ def fetch_page_content(
                 total_timeout=guard.total_timeout,
                 max_bytes=guard.max_bytes,
                 max_redirects=guard.max_redirects,
+                allowed_ports=guard.allowed_ports,
                 headers={"User-Agent": USER_AGENT},
             )
     except httpx.TimeoutException as exc:
@@ -366,7 +386,10 @@ def fetch_page_content(
                     "fetch non-HTML content-type for %s: %s", resolved_url, content_type
                 )
             else:
-                static_text = clean_html_to_text(response.text, max_len=max_len) or None
+                html = response.text
+                if guard is not None:  # parsing time is not covered by any timeout
+                    html = html[: guard.max_html_chars]
+                static_text = clean_html_to_text(html, max_len=max_len) or None
                 if static_text is None or len(static_text) < _MIN_STATIC_TEXT_LEN:
                     render_eligible = True
 
