@@ -134,6 +134,7 @@ def resolve_pid(
                 total_timeout=min(guard.total_timeout, 15.0),
                 max_redirects=guard.max_redirects,
                 read_body=False,
+                allowed_ports=guard.allowed_ports,
             )
         else:
             assert client is not None  # validate_pids always supplies one

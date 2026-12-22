@@ -125,7 +125,7 @@ def site() -> Iterator[int]:
 
 
 def test_connects_to_checked_ip_keeping_host_header(site: int) -> None:
-    response = guarded_get(f"http://public.test:{site}/")
+    response = guarded_get(f"http://public.test:{site}/", allowed_ports=None)
     assert response.status_code == 200
     assert response.content == PAGE
     assert _Handler.hosts == [f"public.test:{site}"]
@@ -133,7 +133,7 @@ def test_connects_to_checked_ip_keeping_host_header(site: int) -> None:
 
 def test_redirect_to_private_address_is_blocked(site: int) -> None:
     with pytest.raises(BlockedAddressError):
-        guarded_get(f"http://public.test:{site}/redirect-internal")
+        guarded_get(f"http://public.test:{site}/redirect-internal", allowed_ports=None)
 
 
 @pytest.mark.parametrize(
@@ -144,21 +144,22 @@ def test_refused_urls(url: str) -> None:
         guarded_get(url)
 
 
-@pytest.mark.parametrize("path", ["/big", "/bomb"])
-def test_size_cap(site: int, path: str) -> None:
+# /bomb's compressed body is about 5 KB: only the decompressed size is over its cap.
+@pytest.mark.parametrize(("path", "cap"), [("/big", 1000), ("/bomb", 100_000)])
+def test_size_cap(site: int, path: str, cap: int) -> None:
     with pytest.raises(ResponseTooLargeError):
-        guarded_get(f"http://public.test:{site}{path}", max_bytes=1000)
+        guarded_get(f"http://public.test:{site}{path}", max_bytes=cap, allowed_ports=None)
 
 
 def test_total_timeout(site: int) -> None:
     start = time.monotonic()
     with pytest.raises(net_guard.httpx.TimeoutException):
-        guarded_get(f"http://public.test:{site}/slow", total_timeout=0.5)
+        guarded_get(f"http://public.test:{site}/slow", total_timeout=0.5, allowed_ports=None)
     assert time.monotonic() - start < 2
 
 
 def test_fetch_page_content_guarded(site: int) -> None:
-    guard = FetchGuard()
+    guard = FetchGuard(allowed_ports=None)
     assert "word word" in (fetch_page_content(f"http://public.test:{site}/", guard=guard) or "")
     assert fetch_page_content(f"http://public.test:{site}/redirect-internal", guard=guard) is None
     assert fetch_page_content("http://127.0.0.1:1/", guard=guard) is None
@@ -168,7 +169,7 @@ def test_guarded_mode_never_runs_js_render(site: int) -> None:
     with patch("metadata_enricher.enrichers.content_fetcher._fetch_via_obscura") as render:
         fetch_page_content(
             f"http://public.test:{site}/redirect-internal",
-            guard=FetchGuard(),
+            guard=FetchGuard(allowed_ports=None),
             js_render_fallback=True,
         )
     render.assert_not_called()

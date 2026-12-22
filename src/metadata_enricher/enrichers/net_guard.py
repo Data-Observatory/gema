@@ -23,6 +23,9 @@ from metadata_enricher.llm.budget import current_budget
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 # Globally routable on paper, but a cloud metadata/platform endpoint in practice.
 _EXTRA_BLOCKED = {ipaddress.ip_address("168.63.129.16")}
+# 6to4 relay anycast, and the deprecated IPv6 site-local range.
+_BLOCKED_NETWORKS = (ipaddress.ip_network("192.88.99.0/24"), ipaddress.ip_network("fec0::/10"))
+_ISATAP_MARKERS = (0x00005EFE, 0x02005EFE)
 
 
 @dataclass(frozen=True)
@@ -32,6 +35,8 @@ class FetchGuard:
     max_bytes: int = 5_000_000
     max_redirects: int = 5
     total_timeout: float = 30.0
+    max_html_chars: int = 1_000_000  # HTML handed to the text extractor
+    allowed_ports: tuple[int, ...] | None = (80, 443)  # None allows any port
 
 
 class BlockedAddressError(httpx.RequestError):
@@ -56,7 +61,13 @@ def is_blocked_address(address: str) -> bool:
             return is_blocked_address(str(embedded))
         if ip.teredo is not None:
             return True
-    return not ip.is_global or ip.is_multicast or ip.is_reserved or ip in _EXTRA_BLOCKED
+        # ISATAP carries an IPv4 address in the interface identifier.
+        if (int(ip) >> 32) & 0xFFFFFFFF in _ISATAP_MARKERS:
+            if is_blocked_address(str(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))):
+                return True
+    if ip in _EXTRA_BLOCKED or any(ip in network for network in _BLOCKED_NETWORKS):
+        return True
+    return not ip.is_global or ip.is_multicast or ip.is_reserved
 
 
 def _checked_addresses(host: str, port: int) -> list[str]:
@@ -106,6 +117,7 @@ def _fetch(
     max_bytes: int,
     max_redirects: int,
     read_body: bool,
+    allowed_ports: tuple[int, ...] | None,
 ) -> httpx.Response:
     for _ in range(max_redirects + 1):
         try:
@@ -115,7 +127,10 @@ def _fetch(
         if target.scheme not in ("http", "https") or not target.host or target.userinfo:
             raise BlockedAddressError("only http(s) URLs without credentials are allowed")
         host = target.raw_host.decode("ascii")
-        addresses = _checked_addresses(host, target.port or (443 if target.scheme == "https" else 80))
+        port = target.port or (443 if target.scheme == "https" else 80)
+        if allowed_ports is not None and port not in allowed_ports:
+            raise BlockedAddressError(f"refusing port {port}")
+        addresses = _checked_addresses(host, port)
         for index, address in enumerate(addresses):
             left = deadline - time.monotonic()
             if left <= 0:
@@ -165,6 +180,7 @@ def guarded_get(
     max_bytes: int = 5_000_000,
     max_redirects: int = 5,
     read_body: bool = True,
+    allowed_ports: tuple[int, ...] | None = (80, 443),
 ) -> httpx.Response:
     """GET *url* under the guard. Every failure is an ``httpx.HTTPError``.
 
@@ -182,7 +198,14 @@ def guarded_get(
         try:
             done.append(
                 _fetch(
-                    url, headers or {}, timeout, deadline, max_bytes, max_redirects, read_body
+                    url,
+                    headers or {},
+                    timeout,
+                    deadline,
+                    max_bytes,
+                    max_redirects,
+                    read_body,
+                    allowed_ports,
                 )
             )
         except BaseException as exc:  # handed to the caller below
