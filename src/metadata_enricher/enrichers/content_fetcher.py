@@ -36,6 +36,9 @@ from pathlib import Path
 
 import httpx
 
+from metadata_enricher.enrichers.net_guard import FetchGuard, guarded_get
+from metadata_enricher.llm.budget import current_budget
+
 logger = logging.getLogger(__name__)
 
 _STRIP_BLOCKS_RE = re.compile(r"(?is)<(script|style|nav|header|footer|noscript)[^>]*>.*?</\1>")
@@ -296,6 +299,7 @@ def fetch_page_content(
     timeout: float = 15.0,
     max_len: int = 8000,
     js_render_fallback: bool = False,
+    guard: FetchGuard | None = None,
 ) -> str | None:
     """Best-effort live fetch + clean of *url*.
 
@@ -312,20 +316,39 @@ def fetch_page_content(
     path a connection error already failed on, so rendering would just
     waste a subprocess timeout on an unreachable host, and rendering a 404
     or a PDF doesn't make it a webpage either way.
+
+    *guard* routes the fetch through net_guard (public addresses only, size cap).
+    The JS render fallback is then off: obscura does its own networking and cannot
+    be guarded.
     """
     if not url:
         return None
+    if guard is not None:
+        js_render_fallback = False
+    budget = current_budget()
     resolved_url = _resolve_url(url)
 
     static_text: str | None = None
     render_eligible = False
     try:
-        response = httpx.get(
-            resolved_url,
-            timeout=timeout,
-            follow_redirects=True,
-            headers={"User-Agent": USER_AGENT},
-        )
+        if budget is not None:
+            timeout = budget.clamp(timeout)
+        if guard is None:
+            response = httpx.get(
+                resolved_url,
+                timeout=timeout,
+                follow_redirects=True,
+                headers={"User-Agent": USER_AGENT},
+            )
+        else:
+            response = guarded_get(
+                resolved_url,
+                timeout=timeout,
+                total_timeout=guard.total_timeout,
+                max_bytes=guard.max_bytes,
+                max_redirects=guard.max_redirects,
+                headers={"User-Agent": USER_AGENT},
+            )
     except httpx.TimeoutException as exc:
         logger.warning("fetch timed out for %s: %s", resolved_url, exc)
         render_eligible = True

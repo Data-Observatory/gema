@@ -14,6 +14,9 @@ from typing import Any
 
 import httpx
 
+from metadata_enricher.enrichers.net_guard import FetchGuard, guarded_get
+from metadata_enricher.llm.budget import deadline_hook
+
 logger = logging.getLogger(__name__)
 
 DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$", re.IGNORECASE)
@@ -22,6 +25,7 @@ ISNI_RE = re.compile(r"^\d{15}[\dX]$")
 ORCID_RE = re.compile(r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$")
 
 _KNOWN_SCHEMES = ("DOI", "ROR", "ISNI", "ORCID")
+_USER_AGENT = "gema-pid-validator/0.1"
 
 
 @dataclass
@@ -98,35 +102,51 @@ def _resolved_from_status(status_code: int) -> bool | None:
     return None
 
 
-def resolve_pid(client: httpx.Client, scheme: str, value: str) -> bool | None:
-    """Hit the real registry for *value*. Returns True/False, or None if inconclusive."""
+def resolve_pid(
+    client: httpx.Client | None, scheme: str, value: str, guard: FetchGuard | None = None
+) -> bool | None:
+    """Hit the real registry for *value*. Returns True/False, or None if inconclusive.
+
+    With *guard*, redirects (a DOI can point anywhere) are followed only to public
+    addresses and no body is read; *client* is then unused.
+    """
     scheme_norm = scheme.strip().upper()
+    headers: dict[str, str] = {}
+    follow = True
+    if scheme_norm == "DOI":
+        url = f"https://doi.org/{_strip_doi_prefix(value)}"
+    elif scheme_norm == "ROR":
+        ror_id = value.strip().rstrip("/").rsplit("/", 1)[-1]
+        url = f"https://api.ror.org/v2/organizations/{ror_id}"
+        follow = False
+    elif scheme_norm == "ISNI":
+        url = f"https://isni.org/isni/{value.strip().replace(' ', '')}"
+    elif scheme_norm == "ORCID":
+        url = f"https://orcid.org/{_strip_orcid_prefix(value)}"
+        headers = {"Accept": "application/orcid+json"}
+    else:
+        return None
     try:
-        if scheme_norm == "DOI":
-            doi = _strip_doi_prefix(value)
-            resp = client.get(f"https://doi.org/{doi}", follow_redirects=True, timeout=15.0)
-            return _resolved_from_status(resp.status_code)
-        if scheme_norm == "ROR":
-            ror_id = value.strip().rstrip("/").rsplit("/", 1)[-1]
-            resp = client.get(f"https://api.ror.org/v2/organizations/{ror_id}", timeout=15.0)
-            return _resolved_from_status(resp.status_code)
-        if scheme_norm == "ISNI":
-            isni = value.strip().replace(" ", "")
-            resp = client.get(f"https://isni.org/isni/{isni}", follow_redirects=True, timeout=15.0)
-            return _resolved_from_status(resp.status_code)
-        if scheme_norm == "ORCID":
-            orcid = _strip_orcid_prefix(value)
-            resp = client.get(
-                f"https://orcid.org/{orcid}",
-                headers={"Accept": "application/orcid+json"},
-                follow_redirects=True,
-                timeout=15.0,
+        if guard is not None:
+            resp = guarded_get(
+                url,
+                headers={"User-Agent": _USER_AGENT, **headers},
+                total_timeout=min(guard.total_timeout, 15.0),
+                max_redirects=guard.max_redirects,
+                read_body=False,
             )
-            return _resolved_from_status(resp.status_code)
+        else:
+            assert client is not None  # validate_pids always supplies one
+            kwargs: dict[str, Any] = {"timeout": 15.0}
+            if headers:
+                kwargs["headers"] = headers
+            if follow:
+                kwargs["follow_redirects"] = True
+            resp = client.get(url, **kwargs)
+        return _resolved_from_status(resp.status_code)
     except httpx.HTTPError as exc:
         logger.debug("PID resolution request failed for %s %s: %s", scheme, value, exc)
         return None
-    return None
 
 
 def _walk_scheme_pairs(
@@ -171,7 +191,11 @@ def extract_pids(output: dict[str, Any]) -> list[tuple[str, str, str]]:
 
 
 def validate_pids(
-    output: dict[str, Any], *, resolve: bool = True, client: httpx.Client | None = None
+    output: dict[str, Any],
+    *,
+    resolve: bool = True,
+    client: httpx.Client | None = None,
+    guard: FetchGuard | None = None,
 ) -> list[PidCheck]:
     """Extract every PID from *output* and check its format (and, live registry).
 
@@ -186,8 +210,10 @@ def validate_pids(
     ``resolved=None`` (unchecked), not an exception.
     """
     owns_client = False
-    if resolve and client is None:
-        client = httpx.Client(headers={"User-Agent": "gema-pid-validator/0.1"})
+    if resolve and client is None and guard is None:
+        client = httpx.Client(
+            headers={"User-Agent": _USER_AGENT}, event_hooks={"request": [deadline_hook]}
+        )
         owns_client = True
 
     try:
@@ -198,8 +224,8 @@ def validate_pids(
                 continue
             format_ok, normalized = validate_pid_format(scheme_norm, raw_value)
             resolved: bool | None = None
-            if format_ok and resolve and client is not None:
-                resolved = resolve_pid(client, scheme_norm, normalized)
+            if format_ok and resolve:
+                resolved = resolve_pid(client, scheme_norm, normalized, guard)
             checks.append(
                 PidCheck(
                     scheme=scheme_norm,

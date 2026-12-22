@@ -11,6 +11,8 @@ from urllib.parse import quote
 
 import httpx
 
+from metadata_enricher.llm.budget import deadline_hook
+
 
 class CrossrefClient:
     """Client for Crossref's public Works API (``GET /works/{doi}``)."""
@@ -34,7 +36,7 @@ class CrossrefClient:
                 Crossref's "polite pool" gets preferential rate limiting for
                 requests that identify a contact.
         """
-        self._client = http_client or httpx.Client(timeout=timeout, follow_redirects=True)
+        self._client = http_client or httpx.Client(event_hooks={"request": [deadline_hook]}, timeout=timeout, follow_redirects=True)
         self._mailto = mailto
 
     def get_work(self, doi: str) -> dict[str, Any] | None:

@@ -12,6 +12,8 @@ from xml.etree import ElementTree as ET
 
 import httpx
 
+from metadata_enricher.llm.budget import deadline_hook
+
 logger = logging.getLogger(__name__)
 
 # SRU response wrapper namespace (prefix "srw:"). The ISNI metadata content
@@ -45,7 +47,7 @@ class ISNIClient:
             timeout: Request timeout in seconds (default 30.0). Used only
                      when ``http_client`` is ``None``.
         """
-        self._client = http_client or httpx.Client(
+        self._client = http_client or httpx.Client(event_hooks={"request": [deadline_hook]}, 
             timeout=timeout, follow_redirects=True
         )
 
