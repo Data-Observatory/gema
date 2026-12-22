@@ -25,7 +25,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --extra dev --extra visor --group visor-build
-      - run: uv run ruff check src/ tests/ scripts/ visor/
+      - run: uv run ruff check src/ tests/ scripts/ visor/ service/
 
   typecheck:
     runs-on: ubuntu-latest
@@ -34,9 +34,10 @@ jobs:
       - uses: astral-sh/setup-uv@v9.0.0
         with:
           enable-cache: true
-      - run: uv sync --extra dev --extra visor --group visor-build
+      - run: uv sync --extra dev --extra service --extra visor --group visor-build
       - run: uv run mypy src/
       - run: uv run mypy visor --exclude visor/tests
+      - run: uv run mypy service
 
   test-library:
     runs-on: ubuntu-latest
@@ -57,3 +58,13 @@ jobs:
           enable-cache: true
       - run: uv sync --extra dev --extra visor --group visor-build
       - run: make test-visor
+
+  test-service:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v9.0.0
+        with:
+          enable-cache: true
+      - run: uv sync --extra dev --extra service
+      - run: make test-service
