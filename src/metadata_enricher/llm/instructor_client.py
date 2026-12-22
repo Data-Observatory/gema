@@ -13,6 +13,7 @@ from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
 
 from metadata_enricher.llm.base import LLMConfig
+from metadata_enricher.llm.budget import RunBudget, budgeted_client_kwargs
 from metadata_enricher.llm.tools import execute_tool, tool_schemas
 from metadata_enricher.types import TokenUsage
 
@@ -175,7 +176,9 @@ class InstructorLLMClient:
     completions.
     """
 
-    def __init__(self, config: LLMConfig, max_retries: int = 3) -> None:
+    def __init__(
+        self, config: LLMConfig, max_retries: int = 3, budget: RunBudget | None = None
+    ) -> None:
         self._config = config
         self._max_retries = max_retries
 
@@ -186,6 +189,8 @@ class InstructorLLMClient:
         if config.base_url is not None:
             raw_client_kwargs["base_url"] = config.base_url
 
+        if budget is not None:
+            raw_client_kwargs.update(budgeted_client_kwargs(budget))
         raw_client = OpenAI(**raw_client_kwargs)
         self._instructor_client = instructor.from_openai(raw_client)
         self._raw_client = raw_client

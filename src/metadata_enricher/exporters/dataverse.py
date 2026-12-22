@@ -351,6 +351,10 @@ def classify_subject(
     provider: ProviderConfig,
     *,
     llm_client: LLMClient | None = None,
+    api_key: str | None = None,
+    require_api_key: bool = False,
+    use_cache: bool = True,
+    use_client_cache: bool = True,
 ) -> tuple[str, TokenUsage]:
     """One LLM call, constrained to SUBJECT_CATEGORIES via a real enum
     response_model (Instructor validates the choice, not a hopeful string
@@ -379,6 +383,10 @@ def classify_subject(
         model=agent.model or provider.name,
         temperature=agent.temperature,
         extra_body=agent.extra_body,
+        api_key=api_key,
+        require_api_key=require_api_key,
+        use_cache=use_cache,
+        use_client_cache=use_client_cache,
     )
 
     complete_with_usage = getattr(client, "complete_with_usage", None)
@@ -399,6 +407,10 @@ def to_dataverse_json(
     llm_client: LLMClient | None = None,
     license_name: str = "CC0 1.0",
     license_uri: str = "http://creativecommons.org/publicdomain/zero/1.0",
+    api_key: str | None = None,
+    require_api_key: bool = False,
+    use_cache: bool = True,
+    use_client_cache: bool = True,
 ) -> DataverseExportResult:
     """Convert *document* into a dict ready to POST to
     ``/api/dataverses/{alias}/datasets`` — the exact shape
@@ -432,7 +444,16 @@ def to_dataverse_json(
     alternative_url = _build_alternative_url(document)
 
     if export_config.enabled and provider is not None:
-        subject, token_usage = classify_subject(document, export_config, provider, llm_client=llm_client)
+        subject, token_usage = classify_subject(
+            document,
+            export_config,
+            provider,
+            llm_client=llm_client,
+            api_key=api_key,
+            require_api_key=require_api_key,
+            use_cache=use_cache,
+            use_client_cache=use_client_cache,
+        )
     else:
         if export_config.enabled and provider is None:
             warnings.append("subject classification enabled but no provider given — defaulting to 'Other'")

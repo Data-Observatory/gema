@@ -17,9 +17,11 @@ if TYPE_CHECKING:
 from metadata_enricher.cache import CachedLLMClient, CacheManager
 from metadata_enricher.config.models import ProviderConfig, ReasoningEffort
 from metadata_enricher.llm.base import LLMClient, LLMConfig
+from metadata_enricher.llm.budget import RunBudget
 from metadata_enricher.llm.instructor_client import InstructorLLMClient
 from metadata_enricher.llm.responses_client import ResponsesLLMClient
 from metadata_enricher.llm.retry import RetryableLLMClient
+from metadata_enricher.redaction import SafeError
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +29,10 @@ logger = logging.getLogger(__name__)
 _client_cache: dict[str, LLMClient] = {}
 # Shared cache manager (created lazily)
 _shared_cache_manager: CacheManager | None = None
+
+
+class MissingApiKeyError(ValueError, SafeError):
+    """An explicit API key was required and none was given."""
 
 
 def _get_shared_cache_manager() -> CacheManager:
@@ -59,6 +65,9 @@ def create_llm_client(
     extra_body: dict[str, Any] | None = None,
     api_key: str | None = None,
     reasoning_effort: ReasoningEffort | None = None,
+    require_api_key: bool = False,
+    use_client_cache: bool = True,
+    budget: RunBudget | None = None,
 ) -> LLMClient:
     """Create a fully configured LLM client from a provider config.
 
@@ -94,6 +103,11 @@ def create_llm_client(
             override-if-given-else-resolve pattern as *seed* above. Only
             meaningful when the resolved api_style is "responses"; ignored
             otherwise.
+        require_api_key: Fail closed -- a missing or blank *api_key* raises instead
+            of reading the environment.
+        use_client_cache: False builds a fresh client and keeps no reference to it.
+        budget: Shared request budget and deadline. Turns off the SDK's own
+            retries and implies ``use_client_cache=False``.
 
     Returns:
         Configured LLMClient (wrapped with cache + retry).
@@ -102,6 +116,11 @@ def create_llm_client(
         ValueError: If api_key is omitted and the provider's API key
             environment variable is not set.
     """
+    if require_api_key and not (api_key or "").strip():
+        msg = f"No API key supplied for provider '{provider.name}'"
+        raise MissingApiKeyError(msg)
+    use_client_cache = use_client_cache and budget is None
+
     api_style = provider.effective_api_style(model)
     resolved_effort = (
         reasoning_effort if reasoning_effort is not None else provider.effective_reasoning_effort(model)
@@ -127,7 +146,7 @@ def create_llm_client(
         # path — see visor/app.py's _after_settings_saved).
         key_fingerprint = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
         cache_key += f"|k={key_fingerprint}"
-    if cache_key in _client_cache:
+    if use_client_cache and cache_key in _client_cache:
         return _client_cache[cache_key]
 
     resolved_api_key = api_key if api_key is not None else _resolve_api_key(provider.api_key_env)
@@ -149,12 +168,12 @@ def create_llm_client(
 
     client: LLMClient
     if api_style == "responses":
-        client = ResponsesLLMClient(config=config, max_retries=max_retries)
+        client = ResponsesLLMClient(config=config, max_retries=max_retries, budget=budget)
     else:
-        client = InstructorLLMClient(config=config, max_retries=max_retries)
+        client = InstructorLLMClient(config=config, max_retries=max_retries, budget=budget)
 
     if use_retry:
-        client = RetryableLLMClient(client)
+        client = RetryableLLMClient(client, budget=budget)
 
     if use_cache:
         if cache_dir:
@@ -167,7 +186,8 @@ def create_llm_client(
             cm = _get_shared_cache_manager()
         client = CachedLLMClient(client, cm)
 
-    _client_cache[cache_key] = client
+    if use_client_cache:
+        _client_cache[cache_key] = client
     logger.debug(
         "Created LLM client for provider '%s' (model=%s, key=%s)", provider.name, model, cache_key
     )
