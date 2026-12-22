@@ -26,6 +26,29 @@ request hashing needs HTTPS or localhost.
 `base_url` of the `opencode` provider in a copy of `config/agents.yaml` at it and start the
 service with `GEMA_SERVICE_CONFIG=/path/to/copy.yaml`.
 
+## AWS dev deployment
+
+`infra/` is a CDK app (stack `GemaPublicDev`, tagged `project=gema`, `env=dev`): CloudFront, then
+one container Lambda behind a function URL with IAM auth, origin access control and response
+streaming. There is no WAF, access logging or custom domain; the only log group keeps one week.
+
+Needs Node, Docker and a bootstrapped account. The library is newer than old CDK CLIs can read,
+so run a current one through `npx`. From `service/infra`:
+
+```bash
+export AWS_PROFILE=<profile> AWS_REGION=us-east-1 BUILDX_NO_DEFAULT_ATTESTATIONS=1
+alias cdk="npx --yes aws-cdk@2.1151.0"
+cdk diff GemaPublicDev
+cdk deploy GemaPublicDev      # prints Url, FunctionUrl, LogGroup
+cdk destroy GemaPublicDev     # teardown
+```
+
+If jsii refuses its cache because `~/.cache/aws` is group-writable, also
+`export JSII_RUNTIME_PACKAGE_CACHE=disabled`. `cdk destroy` leaves the pushed images in the CDK bootstrap ECR repository. Reserved
+concurrency is off by default; set it with `-c reserved_concurrency=20` if the account's
+Lambda quota allows. POST requests through CloudFront need an `x-amz-content-sha256` header
+with the SHA-256 of the body (the page sends it).
+
 ## API
 
 `POST /generate` takes JSON: `resource` (`url`, optional `title`, `description`, `doi`,

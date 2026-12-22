@@ -35,7 +35,7 @@ lint:
 	uv run ruff check src/ tests/ scripts/ service/
 
 typecheck:
-	uv run --extra dev --extra service mypy src/ scripts/ service/
+	uv run --extra dev --extra service --extra infra mypy src/ scripts/ service/
 
 run:
 	uv run gema
