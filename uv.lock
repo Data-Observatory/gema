@@ -772,6 +772,10 @@ dev = [
     { name = "ruff" },
     { name = "types-pyyaml" },
 ]
+service = [
+    { name = "fastapi" },
+    { name = "uvicorn" },
+]
 visor = [
     { name = "nicegui" },
     { name = "platformdirs" },
@@ -789,6 +793,7 @@ visor-build = [
 [package.metadata]
 requires-dist = [
     { name = "diskcache", specifier = ">=5.6.0" },
+    { name = "fastapi", marker = "extra == 'service'", specifier = ">=0.115.0" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "instructor", specifier = ">=1.0.0" },
     { name = "json-semantic-diff", marker = "extra == 'dev'", specifier = ">=0.1.0" },
@@ -809,8 +814,9 @@ requires-dist = [
     { name = "tenacity", specifier = ">=8.0.0" },
     { name = "typer", specifier = ">=0.12.0" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.0" },
+    { name = "uvicorn", marker = "extra == 'service'", specifier = ">=0.30.0" },
 ]
-provides-extras = ["dev", "visor"]
+provides-extras = ["dev", "service", "visor"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "deepeval", specifier = ">=4.0.7" }]
