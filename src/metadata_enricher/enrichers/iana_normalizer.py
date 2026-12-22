@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -18,12 +19,13 @@ from typing import Any, cast
 
 import httpx
 
+from metadata_enricher.paths import cache_root
+
 logger = logging.getLogger(__name__)
 
 IANA_XML_URL = "https://www.iana.org/assignments/media-types/media-types.xml"
 IANA_NS = {"ian": "http://www.iana.org/assignments"}
 CACHE_FILENAME = "iana_media_types.json"
-DEFAULT_CACHE_DIR = Path.home() / ".cache" / "gema" / "iana"
 STALE_DAYS = 30
 
 
@@ -60,7 +62,10 @@ class IANANormalizer:
             )
 
         if cache_dir is None:
-            cache_dir = str(DEFAULT_CACHE_DIR)
+            try:
+                cache_dir = str(cache_root() / "iana")
+            except RuntimeError:  # no home directory: bundled data only
+                cache_dir = os.devnull
 
         self._cache_dir = Path(cache_dir)
         self._cache_path = self._cache_dir / CACHE_FILENAME
