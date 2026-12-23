@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Iterator
@@ -14,9 +15,14 @@ from typing import Any
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from metadata_enricher.exporters.registry import EXPORT_FORMATS
+from metadata_enricher.ui_shared.agents import BEHAVIOR_FLAGS
+from metadata_enricher.ui_shared.fields import INPUT_FIELDS
+from metadata_enricher.ui_shared.translations import TRANSLATIONS
 
 from service import runner
 from service.app import MAX_BODY_BYTES, create_app
+from service.models import EXCLUDED_FIELDS
 from service.runner import Limits
 from service.tests.stub_llm import StubServer
 
@@ -124,7 +130,12 @@ def test_secrets_never_leak(
     # A short deadline cuts the retry backoff of the 500 case.
     app = create_app(config_path, limits=Limits(deadline_seconds=8), exit_process=lambda: None)
     client = TestClient(app)
-    changes = {"orcid_client_id": "APP-123", "orcid_client_secret": ORCID_CANARY}
+    changes = {
+        "orcid_client_id": "APP-123",
+        "orcid_client_secret": ORCID_CANARY,
+        "exports": ["datacite", "croissant", "dataverse"],
+        "classify_subject": True,
+    }
     response = client.post("/generate", json=payload(**changes))
     assert events(response.text)[-1][0] == ("result" if status is None else "error")
     assert stub.requests, "the key was really used"
@@ -142,7 +153,10 @@ def test_secrets_never_leak(
     [
         payload(fetched_content="x"),
         payload(**{CANARY: "x"}),
-        payload(resource={"url": "https://example.org", "fetched_content": "x"}),
+        payload(resource={"url": "https://example.org", CANARY: "x"}),
+        payload(resource={"url": "https://example.org", "title": "x" * 501}),
+        payload(resource={"doi": "10.1/x"}),
+        payload(resource={"url": "  "}),
         payload(provider="anthropic"),
         payload(model="gpt-5"),
         payload(api_key=f"{CANARY} with spaces"),
@@ -150,7 +164,8 @@ def test_secrets_never_leak(
         payload(resource={"url": "file:///etc/passwd"}),
         payload(orcid_client_id="APP-123"),
         payload(orcid_client_secret=ORCID_CANARY),
-        payload(exports=["dataverse"]),
+        payload(exports=[CANARY]),
+        payload(exports=["cdif"]),
     ],
 )
 def test_invalid_requests(
@@ -234,3 +249,123 @@ def test_page_and_options(config_path: Path) -> None:
     assert [m["provider"] for m in menu] == ["opencode", "openrouter"]
     assert client.get("/app.js").status_code == client.get("/style.css").status_code == 200
     assert client.get("/healthz").status_code == 200
+
+
+def result_of(response_text: str) -> dict[str, Any]:
+    name, data = events(response_text)[-1]
+    assert name == "result", data
+    return data
+
+
+def subject(result: dict[str, Any]) -> list[str]:
+    citation = result["exports"]["dataverse"]["datasetVersion"]["metadataBlocks"]["citation"]
+    return next(f["value"] for f in citation["fields"] if f["typeName"] == "subject")
+
+
+@pytest.mark.parametrize("example", sorted((REPO / "examples").glob("*.json")), ids=lambda p: p.name)
+def test_examples(
+    example: Path, config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_fetch(url: str, **kwargs: Any) -> str:
+        raise AssertionError("a supplied fetched_content must skip the fetch")
+
+    resource = json.loads(example.read_text(encoding="utf-8"))
+    if resource.get("fetched_content"):
+        monkeypatch.setattr(runner, "fetch_page_content", no_fetch)
+    client = TestClient(create_app(config_path))
+    response = client.post("/generate", json=payload(resource=resource))
+    assert response.status_code == 200, response.text
+    result_of(response.text)
+
+
+def test_title_without_url(config_path: Path) -> None:
+    client = TestClient(create_app(config_path))
+    stream = events(client.post("/generate", json=payload(resource={"title": "Spending"})).text)
+    assert stream[-1][0] == "result", stream[-1]
+    assert "fetching_page" not in [data.get("kind") for _, data in stream]
+
+
+def test_rejected_key_has_its_own_code(config_path: Path, stub: StubServer) -> None:
+    stub.failure = (401, json.dumps({"error": {"message": "bad key"}}))
+    client = TestClient(create_app(config_path, exit_process=lambda: None))
+    name, data = events(client.post("/generate", json=payload()).text)[-1]
+    assert (name, data["code"]) == ("error", "auth_failed")
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "option"),
+    [
+        ("opencode", "deepseek-v4.1-flash", ("thinking", {"type": "disabled"})),
+        ("openrouter", "deepseek/deepseek-v4.1-flash", ("reasoning", {"enabled": False})),
+    ],
+)
+def test_dataverse_subject_is_opt_in(
+    provider: str,
+    model: str,
+    option: tuple[str, dict[str, Any]],
+    config_path: Path,
+    stub: StubServer,
+) -> None:
+    client = TestClient(create_app(config_path))
+    base = {"provider": provider, "model": model}
+    client.post("/generate", json=payload(**base))
+    own = len(stub.requests)
+
+    stub.requests.clear()
+    unticked = payload(**base, exports=["dataverse"])
+    result = result_of(client.post("/generate", json=unticked).text)
+    assert len(stub.requests) == own
+    assert subject(result) == ["Other"]
+
+    stub.requests.clear()
+    ticked = payload(**base, exports=["dataverse"], classify_subject=True)
+    result = result_of(client.post("/generate", json=ticked).text)
+    assert len(stub.requests) == own + 1
+    headers, body = stub.requests[-1]
+    assert headers["authorization"] == f"Bearer {CANARY}"
+    assert body["model"] == model
+    assert body[option[0]] == option[1]
+    assert subject(result) == ["Social Sciences"]
+    assert result["models_used"]["dataverse_subject_classifier"] == model
+    assert result["token_usage"]["total_tokens"] == 2 * (own + 1)
+
+
+def test_failing_subject_call_keeps_the_result(config_path: Path, stub: StubServer) -> None:
+    stub.failure = (400, json.dumps({"error": {"message": f"no {CANARY}"}}))
+    stub.failing_tool = "_SubjectClassification"
+    client = TestClient(create_app(config_path, exit_process=lambda: None))
+    body = payload(exports=["dataverse"], classify_subject=True)
+    response = client.post("/generate", json=body)
+    result = result_of(response.text)
+    assert subject(result) == ["Other"]
+    assert any("Subject classification failed" in w for w in result["warnings"])
+    assert CANARY not in response.text
+
+
+def test_parity_with_the_shared_lists(config_path: Path) -> None:
+    client = TestClient(create_app(config_path))
+    options = client.get("/options").json()
+    assert [f["name"] for f in options["fields"]] == [
+        f.name for f in INPUT_FIELDS if f.name not in EXCLUDED_FIELDS
+    ]
+    assert [f["id"] for f in options["formats"]] == [f.id for f in EXPORT_FORMATS]
+    for language, table in TRANSLATIONS.items():
+        assert set(table) <= set(options["strings"][language])
+    assert set(options["strings"]["es"]) == set(options["strings"]["en"])
+
+    view = client.get("/agents", params={"provider": "openrouter"}).json()
+    assert [f["label_key"] for f in view["flags"]] == [f.label_key for f in BEHAVIOR_FLAGS]
+    values = {f["label_key"]: f["value"] for f in view["flags"]}
+    assert values["agents.checkbox.content_fetch"] is True
+    assert values["agents.checkbox.js_render_fallback"] is False
+    assert len(view["agents"]) == 5
+    for agent in view["agents"]:
+        assert (agent["provider"], agent["model"]) == (
+            "openrouter",
+            "deepseek/deepseek-v4.1-flash",
+        )
+        assert agent["rows"]["es"] and agent["rows"]["en"] and agent["prompt"]
+    text = client.get("/agents", params={"provider": "openrouter"}).text
+    assert "base_url" not in text and "api_key_env" not in text
+    unknown = client.get("/agents", params={"provider": CANARY})
+    assert unknown.status_code == 422 and CANARY not in unknown.text

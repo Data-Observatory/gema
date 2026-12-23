@@ -14,6 +14,7 @@ from typing import Any
 ANSWER: dict[str, Any] = {
     "schema:name": "Stub dataset",
     "schema:description": "Produced by the stub endpoint.",
+    "subject": "Social Sciences",
 }
 
 
@@ -25,6 +26,8 @@ class StubServer(ThreadingHTTPServer):
         self.requests: list[tuple[dict[str, str], dict[str, Any]]] = []
         # Set to answer every request with this status and body instead.
         self.failure: tuple[int, str] | None = None
+        # Limits the failure to the structured-output call of this response model.
+        self.failing_tool: str | None = None
         self.delay = 0.0
 
 
@@ -37,7 +40,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.server.requests.append((headers, body))
         if self.server.delay:
             time.sleep(self.server.delay)
-        if self.server.failure is not None:
+        only = self.server.failing_tool
+        if self.server.failure is not None and (only is None or only == _forced_tool(body)):
             self._send(*self.server.failure)
             return
         self._send(200, json.dumps(_completion(body)))
@@ -54,12 +58,17 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
+def _forced_tool(body: dict[str, Any]) -> str | None:
+    """The function a forced tool_choice names; "auto" is the lookup loop."""
+    choice = body.get("tool_choice")
+    return choice["function"]["name"] if isinstance(choice, dict) else None
+
+
 def _completion(body: dict[str, Any]) -> dict[str, Any]:
     message: dict[str, Any] = {"role": "assistant", "content": "ok"}
-    choice = body.get("tool_choice")
-    # A forced tool_choice is the structured-output call; "auto" is the lookup loop.
-    if isinstance(choice, dict):
-        name = choice["function"]["name"]
+    name = _forced_tool(body)
+    # A forced tool_choice is the structured-output call.
+    if name is not None:
         schema = next(t for t in body["tools"] if t["function"]["name"] == name)["function"]
         wanted = schema["parameters"].get("properties", {})
         arguments = {k: v for k, v in ANSWER.items() if k in wanted}

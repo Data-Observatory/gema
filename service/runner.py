@@ -15,21 +15,26 @@ from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from metadata_enricher.config.models import PipelineConfig
+from metadata_enricher.config.models import DataverseExportConfig, PipelineConfig
 from metadata_enricher.enrichers.content_fetcher import fetch_page_content
 from metadata_enricher.enrichers.net_guard import FetchGuard
-from metadata_enricher.exporters import to_croissant_json, to_datacite_json
+from metadata_enricher.exporters.registry import (
+    EXPORT_FORMATS,
+    ExportContext,
+    ExportFormat,
+    ExportPayload,
+)
 from metadata_enricher.input_sources.base import InputSource
 from metadata_enricher.llm.budget import RunBudget, activate, run_bounded
 from metadata_enricher.orchestrator import ProgressEvent
-from metadata_enricher.output import OutputWriter
 from metadata_enricher.pipeline import Pipeline, PipelineResult
 from metadata_enricher.redaction import Safe, describe_error, redacting
 from metadata_enricher.run_options import OrcidCredentials, RunOptions
 from metadata_enricher.schemas import get_registry
-from metadata_enricher.types import ResourceDescription
+from metadata_enricher.types import MetadataDocument, ResourceDescription, TokenUsage
+from metadata_enricher.ui_shared.errors import is_auth_error
 
-from service.menu import MENU, config_for
+from service.menu import MENU, config_for, dataverse_for
 from service.models import GenerateRequest
 
 logger = logging.getLogger("service")
@@ -37,6 +42,12 @@ logger = logging.getLogger("service")
 _MAX_WORKERS = 5
 _FETCH_SECONDS = 30.0
 _REDACTED = "[redacted]"
+_FORMATS = {f.id: f for f in EXPORT_FORMATS}
+_PRIMARY = next(f for f in EXPORT_FORMATS if f.primary)
+# The Dataverse Subject call, made after the run's own budget is closed.
+_SUBJECT_REQUESTS = 3
+_SUBJECT_SECONDS = 30.0
+_SUBJECT_MIN_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -64,11 +75,14 @@ class Job:
         self,
         request: GenerateRequest,
         config: PipelineConfig,
+        dataverse: DataverseExportConfig,
         limits: Limits,
         exit_process: Callable[[], None],
     ) -> None:
         self._request = request
-        self._config = config_for(config, MENU[request.provider])
+        self._entry = MENU[request.provider]
+        self._config = config_for(config, self._entry)
+        self._dataverse = dataverse
         self._limits = limits
         self._exit_process = exit_process
         self._events: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue()
@@ -147,23 +161,25 @@ class Job:
     def _generate(self, alive: list[str]) -> None:
         request = self._request
         deadline = time.monotonic() + self._limits.deadline_seconds
-        fields = request.resource.model_dump(exclude_none=True)
+        fields = {k: v for k, v in request.resource.items() if v is not None}
         warnings: list[str] = []
-        self._events.put(("progress", {"kind": "fetching_page"}))
-        content = self._fetch_page(request.resource.url, alive)
-        if content:
-            fields["fetched_content"] = content
-        elif request.resource.title or request.resource.description:
-            warnings.append("The page could not be read; only the given details were used.")
-        else:
-            self._finish(
-                "error",
-                {
-                    "code": "page_unreadable",
-                    "message": "The page could not be read. Add a title or a description.",
-                },
-            )
-            return
+        url = fields.get("url")
+        if url and not fields.get("fetched_content"):
+            self._events.put(("progress", {"kind": "fetching_page"}))
+            content = self._fetch_page(url, alive)
+            if content:
+                fields["fetched_content"] = content
+            elif fields.get("title") or fields.get("description"):
+                warnings.append("The page could not be read; only the given details were used.")
+            else:
+                self._finish(
+                    "error",
+                    {
+                        "code": "page_unreadable",
+                        "message": "The page could not be read. Add a title or a description.",
+                    },
+                )
+                return
 
         orcid = None
         if request.orcid_client_id and request.orcid_client_secret:
@@ -181,7 +197,7 @@ class Job:
         )
         result = pipeline.run(_OneResource(ResourceDescription(**fields)))[0]
         alive.extend(result.alive_workers)
-        self._report(result, warnings)
+        self._report(result, warnings, deadline, alive)
 
     def _fetch_page(self, url: str, alive: list[str]) -> str | None:
         budget = RunBudget(None, min(_FETCH_SECONDS, self._limits.deadline_seconds))
@@ -198,37 +214,84 @@ class Job:
     def _progress(self, event: ProgressEvent) -> None:
         self._events.put(("progress", asdict(event)))
 
-    def _report(self, result: PipelineResult, warnings: list[str]) -> None:
+    def _report(
+        self, result: PipelineResult, warnings: list[str], deadline: float, alive: list[str]
+    ) -> None:
         if not result.success or result.document is None:
             message = result.error or "No metadata was produced."
             if result.budget_exhausted:
                 message = f"{result.budget_exhausted}. {message}"
-            self._finish("error", {"code": "generation_failed", "message": message})
+            code = "auth_failed" if is_auth_error(message) else "generation_failed"
+            self._finish("error", {"code": code, "message": message})
             return
         document = result.document
-        writer = OutputWriter(get_registry().get(self._config.schema_name))
+        context = ExportContext(schema=get_registry().get(self._config.schema_name))
+        cdif = _PRIMARY.convert(document, context).data
         warnings = warnings + result.warnings
         exports: dict[str, Any] = {}
+        usage = result.token_usage.model_dump(exclude={"model"})
+        models = dict(result.models_used)
         for name in dict.fromkeys(self._request.exports):
+            export = _FORMATS[name]
             try:
-                if name == "datacite":
-                    datacite = to_datacite_json(document)
-                    exports[name] = datacite.datacite_json
-                    warnings += datacite.warnings
+                if name == "dataverse":
+                    payload = self._to_dataverse(
+                        export, document, deadline, alive, warnings, models
+                    )
                 else:
-                    croissant = to_croissant_json(document)
-                    exports[name] = croissant.croissant_json
-                    warnings += croissant.warnings
+                    payload = export.convert(document, context)
             except Exception as exc:
                 warnings.append(f"{name} export failed: {describe_error(exc)}")
+                continue
+            exports[name] = payload.data
+            warnings += payload.warnings
+            for key in usage:
+                usage[key] += getattr(payload.token_usage, key)
         self._finish(
             "result",
             {
-                "cdif": json.loads(writer.format_json(document)),
+                "cdif": cdif,
                 "exports": exports,
                 "warnings": warnings,
                 "guardrail_events": [e.model_dump() for e in result.guardrail_events],
-                "models_used": result.models_used,
-                "token_usage": result.token_usage.model_dump(),
+                "models_used": models,
+                "token_usage": TokenUsage(**usage, model=result.token_usage.model).model_dump(),
             },
         )
+
+    def _to_dataverse(
+        self,
+        export: ExportFormat,
+        document: MetadataDocument,
+        deadline: float,
+        alive: list[str],
+        warnings: list[str],
+        models: dict[str, str],
+    ) -> ExportPayload:
+        """The Dataverse export, with the Subject call only if asked for and there is time."""
+        request = self._request
+        plain = ExportContext(dataverse=dataverse_for(self._dataverse, self._entry, False))
+        if not request.classify_subject:
+            return export.convert(document, plain)
+        left = deadline - time.monotonic()
+        if left < _SUBJECT_MIN_SECONDS:
+            warnings.append("No time left to classify the Dataverse Subject.")
+            return export.convert(document, plain)
+        budget = RunBudget(_SUBJECT_REQUESTS, min(_SUBJECT_SECONDS, left))
+        context = ExportContext(
+            dataverse=dataverse_for(self._dataverse, self._entry, True),
+            provider=next(p for p in self._config.providers if p.name == request.provider),
+            api_key=request.api_key.get_secret_value(),
+            isolated=True,
+            budget=budget,
+        )
+        try:
+            payload = export.convert(document, context)
+        except Exception as exc:
+            logger.warning("Subject classification failed: %s", Safe(describe_error(exc)))
+            warnings.append(f"Dataverse: {describe_error(exc)}")
+            return export.convert(document, plain)
+        finally:
+            alive.extend(budget.alive_workers())
+        models[self._dataverse.agent.id] = payload.token_usage.model or self._entry.model
+        return payload

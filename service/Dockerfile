@@ -9,7 +9,7 @@ COPY pyproject.toml uv.lock README.md LICENSE ./
 RUN uv sync --frozen --no-dev --extra service --no-install-project
 COPY src ./src
 COPY service ./service
-COPY config/agents.yaml ./config/agents.yaml
+COPY config/agents.yaml config/dataverse_export.yaml ./config/
 RUN uv sync --frozen --no-dev --extra service
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \

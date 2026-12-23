@@ -3,38 +3,59 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
-
+from metadata_enricher.exporters.registry import EXPORT_FORMATS
+from metadata_enricher.ui_shared.fields import INPUT_FIELDS, REQUIRE_ONE_OF
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 from service.menu import MENU
 
-ExportFormat = Literal["datacite", "croissant"]
+# Shared input fields the service does not accept; naming one here turns it off.
+EXCLUDED_FIELDS: frozenset[str] = frozenset()
+SERVICE_FIELDS = tuple(f for f in INPUT_FIELDS if f.name not in EXCLUDED_FIELDS)
+# The primary format is always returned; these are the ones a request may add.
+EXTRA_FORMATS = tuple(f.id for f in EXPORT_FORMATS if not f.primary)
 
 # Printable ASCII without spaces: anything else cannot be a key or go in a header.
 _SECRET_PATTERN = r"^[\x21-\x7e]+$"
 
 
-class Resource(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-
-    url: str = Field(min_length=1, max_length=2000, pattern=r"^https?://\S+$")
-    title: str | None = Field(default=None, max_length=500)
-    description: str | None = Field(default=None, max_length=5000)
-    doi: str | None = Field(default=None, max_length=200)
-    context_hints: str | None = Field(default=None, max_length=2000)
-
-
 class GenerateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    resource: Resource
+    resource: dict[str, str | None]
     provider: str
     model: str
     api_key: SecretStr
-    exports: list[ExportFormat] = Field(default_factory=list, max_length=2)
+    exports: list[str] = Field(default_factory=list, max_length=len(EXPORT_FORMATS))
+    # One more LLM call on the caller's key, for the Dataverse export's Subject.
+    classify_subject: bool = False
     orcid_client_id: str | None = Field(default=None, max_length=200)
     orcid_client_secret: SecretStr | None = None
+
+    @field_validator("resource")
+    @classmethod
+    def _check_resource(cls, value: dict[str, str | None]) -> dict[str, str | None]:
+        """Drop blank values and apply the fields' limits. Messages never echo input."""
+        limits = {f.name: f.max_length for f in SERVICE_FIELDS}
+        if not value.keys() <= limits.keys():
+            raise ValueError("unknown field")
+        clean: dict[str, str | None] = {k: v for k, v in value.items() if v and v.strip()}
+        for name, limit in limits.items():
+            if len(clean.get(name) or "") > limit:
+                raise ValueError(f"{name}: at most {limit} characters")
+        url = clean.get("url")
+        if url is not None and not re.fullmatch(r"https?://\S+", url):
+            raise ValueError("url: must start with http:// or https:// and have no spaces")
+        if not any(name in clean for name in REQUIRE_ONE_OF):
+            raise ValueError(f"give at least one of: {', '.join(REQUIRE_ONE_OF)}")
+        return clean
+
+    @field_validator("exports")
+    @classmethod
+    def _check_exports(cls, value: list[str]) -> list[str]:
+        if not set(value) <= set(EXTRA_FORMATS):
+            raise ValueError(f"must be chosen from: {', '.join(EXTRA_FORMATS)}")
+        return value
 
     @field_validator("api_key")
     @classmethod
