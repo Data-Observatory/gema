@@ -37,7 +37,9 @@ from metadata_enricher.ui_shared.errors import is_auth_error
 from service.menu import MENU, config_for, dataverse_for
 from service.models import GenerateRequest
 
-logger = logging.getLogger("service")
+# Under the package's name: while redacting, records of any other logger are replaced whole,
+# which would hide even the error class from the operator.
+logger = logging.getLogger("metadata_enricher.service")
 
 _MAX_WORKERS = 5
 _FETCH_SECONDS = 30.0

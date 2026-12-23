@@ -339,7 +339,9 @@ def test_dataverse_subject_is_opt_in(
     assert result["token_usage"]["total_tokens"] == 2 * (own + 1)
 
 
-def test_failing_subject_call_keeps_the_result(config_path: Path, stub: StubServer) -> None:
+def test_failing_subject_call_keeps_the_result(
+    config_path: Path, stub: StubServer, caplog: pytest.LogCaptureFixture
+) -> None:
     stub.failure = (400, json.dumps({"error": {"message": f"no {CANARY}"}}))
     stub.failing_tool = "_SubjectClassification"
     client = TestClient(create_app(config_path, exit_process=lambda: None))
@@ -348,7 +350,10 @@ def test_failing_subject_call_keeps_the_result(config_path: Path, stub: StubServ
     result = result_of(response.text)
     assert subject(result) == ["Other"]
     assert any("Subject classification failed" in w for w in result["warnings"])
-    assert CANARY not in response.text
+    # The operator sees what failed, without the provider's text.
+    logged = [r.getMessage() for r in caplog.records if r.name == "metadata_enricher.service"]
+    assert any("HTTP 400" in message for message in logged)
+    assert CANARY not in response.text + caplog.text
 
 
 def test_parity_with_the_shared_lists(config_path: Path) -> None:
