@@ -126,7 +126,6 @@ function changeProvider() {
   listing += 1;
   provider = $("provider").value;
   showProvider();
-  if (!lists.has(provider) && $("api_key").value.trim()) loadModels();
 }
 
 function changeKey() {
@@ -135,7 +134,6 @@ function changeKey() {
   lists.delete(provider);
   clearText($("models-status"));
   showModels();
-  // The key is sent only on request: it may have been pasted before choosing its provider.
 }
 
 // Model ids come from the provider: they only ever become text, never markup.
@@ -149,6 +147,7 @@ function showModels() {
   $("model-options").value = shown.includes($("model").value) ? $("model").value : "";
 }
 
+// Only from its button: a key may have been pasted before choosing its provider.
 async function loadModels() {
   const request = ++listing;
   const id = provider;
