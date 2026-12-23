@@ -9,5 +9,6 @@
 !config/agents.yaml
 !config/dataverse_export.yaml
 **/__pycache__
+**/.env*
 service/tests
 service/infra
