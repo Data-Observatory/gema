@@ -22,6 +22,7 @@ from metadata_enricher.ui_shared.translations import TRANSLATIONS
 
 from service import runner
 from service.app import MAX_BODY_BYTES, create_app
+from service.menu import MENU
 from service.models import EXCLUDED_FIELDS
 from service.runner import Limits
 from service.tests.stub_llm import StubServer
@@ -354,6 +355,17 @@ def test_failing_subject_call_keeps_the_result(
     logged = [r.getMessage() for r in caplog.records if r.name == "metadata_enricher.service"]
     assert any("HTTP 400" in message for message in logged)
     assert CANARY not in response.text + caplog.text
+
+
+def test_menu_follows_the_configured_models() -> None:
+    """The menu repeats the model and extra_body of config/: bump them together."""
+    agents = yaml.safe_load((REPO / "config" / "agents.yaml").read_text(encoding="utf-8"))
+    export = yaml.safe_load(
+        (REPO / "config" / "dataverse_export.yaml").read_text(encoding="utf-8")
+    )
+    for agent in [*agents["agents"], export["agent"]]:
+        entry = MENU[agent["provider"]]
+        assert (agent["model"], agent["extra_body"]) == (entry.model, entry.extra_body)
 
 
 def test_parity_with_the_shared_lists(config_path: Path) -> None:

@@ -14,7 +14,7 @@ from metadata_enricher.exporters.dataverse import load_dataverse_export_config
 from metadata_enricher.exporters.registry import EXPORT_FORMATS
 from metadata_enricher.ui_shared.agents import BEHAVIOR_FLAGS, advanced_rows
 from metadata_enricher.ui_shared.fields import INPUT_FIELDS, REQUIRE_ONE_OF, json_template
-from metadata_enricher.ui_shared.translations import LANGUAGES
+from metadata_enricher.ui_shared.translations import DEFAULT_LANGUAGE, LANGUAGES
 from pydantic import ValidationError
 
 from service.menu import MENU, config_for
@@ -64,6 +64,7 @@ def _options(source_url: str) -> dict[str, object]:
         ],
         "source_url": source_url,
         "languages": LANGUAGES,
+        "default_language": DEFAULT_LANGUAGE,
         "strings": strings(),
         "fields": [
             {

@@ -7,10 +7,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from metadata_enricher.ui_shared.translations import LANGUAGES, TRANSLATIONS, Translate, translate
-
-# Visor's own default.
-DEFAULT_LANGUAGE = "es"
+from metadata_enricher.ui_shared.translations import (
+    DEFAULT_LANGUAGE,
+    LANGUAGES,
+    TRANSLATIONS,
+    Translate,
+    translate,
+)
 
 SERVICE_STRINGS: dict[str, dict[str, str]] = {
     "es": {

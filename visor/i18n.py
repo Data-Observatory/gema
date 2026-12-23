@@ -17,12 +17,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from metadata_enricher.ui_shared.translations import LANGUAGES, TRANSLATIONS, translate
+from metadata_enricher.ui_shared.translations import (
+    DEFAULT_LANGUAGE,
+    LANGUAGES,
+    TRANSLATIONS,
+    translate,
+)
 from nicegui import app
 
 __all__ = ["DEFAULT_LANGUAGE", "LANGUAGES", "current_language", "set_language", "t"]
-
-DEFAULT_LANGUAGE = "es"
 
 
 def current_language() -> str:

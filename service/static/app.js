@@ -61,7 +61,7 @@ function chooseLanguage() {
     const code = String(wanted).slice(0, 2).toLowerCase();
     if (code in options.languages) return code;
   }
-  return "es";
+  return options.default_language;
 }
 
 // -- tabs --
