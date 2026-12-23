@@ -51,6 +51,7 @@ select:focus-visible, textarea:focus-visible {
 .brand img { display: block; width: 6.85rem; height: 1.25rem; }
 .brand span { padding-left: 0.625rem; border-left: 1px solid var(--zinc-200); }
 nav, .langs { display: flex; align-items: center; gap: 0.25rem; }
+nav { flex-wrap: wrap; justify-content: center; }
 .langs { gap: 0.125rem; margin-left: 0.25rem; padding-left: 0.5rem;
   border-left: 1px solid var(--zinc-200); }
 .pill button { border: 0; background: none; color: var(--zinc-700); }
@@ -95,6 +96,12 @@ input::file-selector-button { margin-right: 0.75rem; padding: 0.25rem 1rem; }
 }
 #submit:hover, #download:hover, #gate-button:hover { background: var(--blue-700); }
 button:disabled { opacity: 0.5; cursor: default; }
+a.button {
+  display: inline-block; padding: 0.625rem 1.5rem; border-radius: 999px;
+  background: var(--blue-600); color: #fff; font-size: 0.875rem; font-weight: 500;
+  text-decoration: none;
+}
+a.button:hover { background: var(--blue-700); }
 fieldset {
   margin: 1.5rem 0; padding: 0 1.25rem 0.25rem; background: var(--zinc-50);
   border: 1px solid var(--zinc-200); border-radius: 1rem;
@@ -118,6 +125,7 @@ pre {
 }
 .card pre { background: #fff; }
 pre.prompt { white-space: pre-wrap; }
+li { margin: 0.375rem 0; }
 #downloads { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem; }
 #downloads label { margin: 0; flex: 0 1 18rem; }
 #actions button { margin: 0.75rem 0.5rem 0 0; }
@@ -143,7 +151,7 @@ footer a:focus-visible { outline-color: var(--blue-300); }
   .pill { border-radius: 1.5rem; }
   .brand { flex-basis: 100%; justify-content: center; padding: 0.375rem 0; }
   .langs { margin: 0; padding: 0; border: 0; }
-  nav button { padding: 0.5rem 0.75rem; }
+  nav button { padding: 0.5rem; }
   h1 { font-size: 1.875rem; }
 }
 @media (prefers-reduced-motion: reduce) {

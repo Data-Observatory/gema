@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GEMA: generate CDIF metadata</title>
+  <meta name="description" content="GEMA generates research metadata (CDIF, DataCite, Croissant, Dataverse) from a minimal resource description, with your own API key.">
+  <title>GEMA: generate research metadata</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
 </head>
@@ -13,12 +14,14 @@
     <span class="brand"><img src="/logo-do.svg" alt="Data Observatory" width="110" height="20">
       <span>GEMA</span></span>
     <nav role="tablist">
+      <button type="button" role="tab" id="tab-about" aria-controls="panel-about"
+        aria-selected="true" data-i18n="service.tab.about">About</button>
       <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings"
         aria-selected="false" data-i18n="app.tab.settings">Settings</button>
       <button type="button" role="tab" id="tab-agents" aria-controls="panel-agents"
         aria-selected="false" data-i18n="app.tab.agents">Agents</button>
       <button type="button" role="tab" id="tab-run" aria-controls="panel-run"
-        aria-selected="true" data-i18n="app.tab.run">Run</button>
+        aria-selected="false" data-i18n="app.tab.run">Run</button>
     </nav>
     <div id="language" class="langs" role="group" aria-label="Language"></div>
   </div>
@@ -26,9 +29,78 @@
 <main>
   <div class="hero">
     <h1>GEMA</h1>
-    <p data-i18n="service.intro">Generate CDIF metadata for one resource with your own API key.</p>
+    <p data-i18n="service.intro">Generate research metadata for one resource with your own API key.</p>
   </div>
   <noscript><p>This page needs JavaScript.</p></noscript>
+
+  <section id="panel-about" role="tabpanel" aria-labelledby="tab-about">
+    <h2 data-i18n="service.about.title">What is GEMA?</h2>
+    <p data-i18n="service.about.what">GEMA uses several LLM agents to write research metadata from a
+      minimal description of a resource: a URL, a title, a description or a DOI.</p>
+    <p data-i18n="service.about.formats">Output formats, with more to come:</p>
+    <ul id="format-list"></ul>
+
+    <h3 data-i18n="service.about.steps.title">How to use it</h3>
+    <ol>
+      <li data-i18n="service.about.steps.key">In Settings, choose a provider and paste your API
+        key.</li>
+      <li data-i18n="service.about.steps.model">Press Load models and choose a model, or type its
+        id.</li>
+      <li data-i18n="service.about.steps.input">In Run, fill the form, paste JSON or upload a .json
+        file. Give at least a URL, a title or a description.</li>
+      <li data-i18n="service.about.steps.run">Press Run. It can take a minute or more.</li>
+      <li data-i18n="service.about.steps.download">Choose an export format and press
+        Download.</li>
+    </ol>
+    <p class="note" data-i18n="service.about.review">A model can be wrong: a person should review the
+      metadata before using it.</p>
+    <p class="note" data-i18n="service.about.closing">Closing the tab does not stop a run that has
+      already started, and it may still be charged to your key.</p>
+
+    <h3 data-i18n="service.about.privacy.title">Your keys and your data</h3>
+    <ul>
+      <li data-i18n="service.about.privacy.keys">Your API key, and your ORCID credentials if you add
+        them, are sent with each request to our server, which uses them to make the calls. The
+        server does not store or log them.</li>
+      <li data-i18n="service.about.privacy.tab">In your browser they stay only in this tab: the page
+        saves nothing in the browser.</li>
+      <li data-i18n="service.about.privacy.provider">The resource description and the text of its web
+        page are sent to the LLM provider you choose.</li>
+      <li data-i18n="service.about.privacy.registries">Names of organisations and people may be
+        looked up in public registries such as ROR, ISNI and ORCID.</li>
+    </ul>
+
+    <h3 data-i18n="service.about.batch.title">Many resources at once (batch)</h3>
+    <p data-i18n="service.about.batch.intro">This page processes one resource at a time. For batches,
+      use the open-source command line. You need git and uv.</p>
+    <p data-i18n="service.about.batch.files">Put one .json file per resource in a folder. Each file
+      holds one JSON object, not a list, and subfolders are not read.</p>
+    <pre tabindex="0">git clone https://github.com/Data-Observatory/gema
+cd gema
+uv sync
+cp .env.example .env</pre>
+    <p data-i18n="service.about.batch.key">Write your key in the .env file. The included
+      configuration, config/agents.yaml, uses the OpenCode provider (OPENCODE_API_KEY); to use
+      another, change the provider and model of each agent there.</p>
+    <pre tabindex="0">mkdir -p batch out
+cat > batch/air-quality.json &lt;&lt;'EOF'
+{"title": "Air quality in Santiago", "description": "Hourly PM2.5 readings from 2024."}
+EOF
+cat > batch/rainfall.json &lt;&lt;'EOF'
+{"title": "Rainfall in Valdivia", "description": "Daily rainfall totals, 2000 to 2023."}
+EOF
+uv run gema process batch --config config/agents.yaml --output out \
+  --export datacite --export croissant</pre>
+    <p data-i18n="service.about.batch.result">Each resource gets its own CDIF file in out, such as
+      out/air-quality.json, plus one file per --export format. A resource that fails does not stop
+      the others.</p>
+
+    <h3 data-i18n="service.about.issue.title">Something wrong or missing?</h3>
+    <p><a class="button" href="https://github.com/Data-Observatory/gema/issues/new" target="_blank"
+      rel="noopener noreferrer" data-i18n="service.report_issue">Report an issue</a></p>
+    <p class="note" data-i18n="service.about.issue.note">It opens GitHub in a new tab. Never paste
+      API keys or other secrets into an issue.</p>
+  </section>
 
   <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
     <h2 data-i18n="settings.title">Settings</h2>
@@ -72,7 +144,7 @@
     <div id="agents"></div>
   </section>
 
-  <section id="panel-run" role="tabpanel" aria-labelledby="tab-run">
+  <section id="panel-run" role="tabpanel" aria-labelledby="tab-run" hidden>
     <h2 data-i18n="run.title">Run a resource</h2>
 
     <div id="gate" class="card warning" hidden>
@@ -154,7 +226,9 @@
 <footer>
   <div>
     <p><a id="source" href="https://github.com/Data-Observatory/gema" rel="noreferrer"><span
-      data-i18n="service.source">Source code</span> (AGPL-3.0)</a></p>
+      data-i18n="service.source">Source code</span> (AGPL-3.0)</a> ·
+      <a href="https://github.com/Data-Observatory/gema/issues/new" target="_blank"
+        rel="noopener noreferrer" data-i18n="service.report_issue">Report an issue</a></p>
     <p data-i18n="service.fonts">Fonts: Inter and Space Grotesk, SIL OFL 1.1.</p>
   </div>
 </footer>

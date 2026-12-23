@@ -3,7 +3,8 @@
 A bring-your-own-key web page and streaming API over the GEMA pipeline, for one record per
 request. AGPL-3.0-only.
 
-The page follows Visor's layout (Settings, read-only Agents, Run). Its input fields, export
+The page opens on About (what GEMA is, privacy, batch use), then follows Visor's layout
+(Settings, read-only Agents, Run). Its input fields, export
 formats, pipeline flags and strings are the ones Visor uses (`metadata_enricher.ui_shared`
 and `exporters/registry.py`), so what is added there appears in both.
 

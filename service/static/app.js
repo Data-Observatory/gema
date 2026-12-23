@@ -80,9 +80,14 @@ function chooseLanguage() {
   return options.default_language;
 }
 
+// Every format of the shared export registry, so that a new one is listed without a page change.
+function showFormatList() {
+  $("format-list").replaceChildren(...options.formats.map((f) => say(el("li"), f.label_key)));
+}
+
 // -- tabs --
 
-const TABS = ["settings", "agents", "run"];
+const TABS = ["about", "settings", "agents", "run"];
 
 function showTab(name) {
   for (const tab of TABS) {
@@ -583,6 +588,7 @@ async function start() {
   provider = options.providers[0].id;
   $("source").href = options.source_url;
   buildFields();
+  showFormatList();
   showProviderList();
   showProvider();
   translatePage();

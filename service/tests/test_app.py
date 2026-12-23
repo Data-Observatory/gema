@@ -278,6 +278,17 @@ def test_page_and_options(config_path: Path) -> None:
     assert client.get("/healthz").status_code == 200
 
 
+def test_about_is_the_landing_tab(config_path: Path) -> None:
+    client = TestClient(create_app(config_path))
+    page = client.get("/").text
+    assert re.findall(r'id="tab-(\w+)"[^>]*?aria-selected="true"', page) == ["about"]
+    assert re.findall(r'<section id="panel-(\w+)"[^>]*(?<! hidden)>', page) == ["about"]
+    links = re.findall(r"<a [^>]*issues/new[^>]*>", page)
+    assert len(links) == 2
+    for link in links:
+        assert 'target="_blank"' in link and 'rel="noopener noreferrer"' in link
+
+
 def result_of(response_text: str) -> dict[str, Any]:
     name, data = events(response_text)[-1]
     assert name == "result", data

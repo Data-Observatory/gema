@@ -28,7 +28,79 @@ SERVICE_STRINGS: dict[str, dict[str, str]] = {
         ),
         "agents.prompt_readonly": "Instrucciones del agente (solo lectura)",
         # -- only on the page --
-        "service.intro": "Genera metadatos CDIF de un recurso con tu propia clave de API.",
+        "service.intro": (
+            "Genera metadatos de investigación de un recurso con tu propia clave de API."
+        ),
+        "service.tab.about": "Acerca de",
+        "service.about.title": "¿Qué es GEMA?",
+        "service.about.what": (
+            "GEMA usa varios agentes LLM para redactar metadatos de investigación a partir de "
+            "una descripción mínima de un recurso: una URL, un título, una descripción o un "
+            "DOI."
+        ),
+        "service.about.formats": "Formatos de salida, con más en camino:",
+        "service.about.steps.title": "Cómo usarlo",
+        "service.about.steps.key": "En Configuración, elige un proveedor y pega tu clave de API.",
+        "service.about.steps.model": (
+            "Pulsa Cargar modelos y elige un modelo, o escribe su identificador."
+        ),
+        "service.about.steps.input": (
+            "En Ejecutar, completa el formulario, pega un JSON o sube un archivo .json. Indica "
+            "al menos una URL, un título o una descripción."
+        ),
+        "service.about.steps.run": "Pulsa Ejecutar. Puede tardar un minuto o más.",
+        "service.about.steps.download": "Elige un formato de exportación y pulsa Descargar.",
+        "service.about.review": (
+            "Un modelo puede equivocarse: una persona debe revisar los metadatos antes de "
+            "usarlos."
+        ),
+        "service.about.closing": (
+            "Cerrar la pestaña no detiene una ejecución ya iniciada, y puede que igualmente se "
+            "cobre a tu clave."
+        ),
+        "service.about.privacy.title": "Tus claves y tus datos",
+        "service.about.privacy.keys": (
+            "Tu clave de API, y tus credenciales ORCID si las añades, se envían con cada "
+            "solicitud a nuestro servidor, que las usa para hacer las llamadas. El servidor no "
+            "las guarda ni las registra."
+        ),
+        "service.about.privacy.tab": (
+            "En tu navegador permanecen solo en esta pestaña: la página no guarda nada en el "
+            "navegador."
+        ),
+        "service.about.privacy.provider": (
+            "La descripción del recurso y el texto de su página web se envían al proveedor de "
+            "LLM que elijas."
+        ),
+        "service.about.privacy.registries": (
+            "Los nombres de organizaciones y personas pueden consultarse en registros públicos "
+            "como ROR, ISNI y ORCID."
+        ),
+        "service.about.batch.title": "Muchos recursos a la vez (por lotes)",
+        "service.about.batch.intro": (
+            "Esta página procesa un recurso a la vez. Para lotes, usa la línea de comandos de "
+            "código abierto. Necesitas git y uv."
+        ),
+        "service.about.batch.files": (
+            "Pon en una carpeta un archivo .json por recurso. Cada archivo contiene un objeto "
+            "JSON, no una lista, y no se leen las subcarpetas."
+        ),
+        "service.about.batch.key": (
+            "Escribe tu clave en el archivo .env. La configuración incluida, "
+            "config/agents.yaml, usa el proveedor OpenCode (OPENCODE_API_KEY); para usar otro, "
+            "cambia el proveedor y el modelo de cada agente en ese archivo."
+        ),
+        "service.about.batch.result": (
+            "Cada recurso obtiene su propio archivo CDIF en out, como out/air-quality.json, más"
+            " un archivo por cada formato de --export. Si un recurso falla, los demás "
+            "continúan."
+        ),
+        "service.about.issue.title": "¿Algo falla o falta?",
+        "service.about.issue.note": (
+            "Se abre GitHub en una pestaña nueva. Nunca pegues claves de API ni otros secretos "
+            "en un issue."
+        ),
+        "service.report_issue": "Informar de un problema",
         "service.provider_label": "Proveedor",
         "service.provider_verified": "Proveedor comprobado con una ejecución real.",
         "service.provider_unverified": (
@@ -91,7 +163,70 @@ SERVICE_STRINGS: dict[str, dict[str, str]] = {
         ),
         "agents.prompt_readonly": "Prompt (read-only)",
         # -- only on the page --
-        "service.intro": "Generate CDIF metadata for one resource with your own API key.",
+        "service.intro": "Generate research metadata for one resource with your own API key.",
+        "service.tab.about": "About",
+        "service.about.title": "What is GEMA?",
+        "service.about.what": (
+            "GEMA uses several LLM agents to write research metadata from a minimal description"
+            " of a resource: a URL, a title, a description or a DOI."
+        ),
+        "service.about.formats": "Output formats, with more to come:",
+        "service.about.steps.title": "How to use it",
+        "service.about.steps.key": "In Settings, choose a provider and paste your API key.",
+        "service.about.steps.model": "Press Load models and choose a model, or type its id.",
+        "service.about.steps.input": (
+            "In Run, fill the form, paste JSON or upload a .json file. Give at least a URL, a "
+            "title or a description."
+        ),
+        "service.about.steps.run": "Press Run. It can take a minute or more.",
+        "service.about.steps.download": "Choose an export format and press Download.",
+        "service.about.review": (
+            "A model can be wrong: a person should review the metadata before using it."
+        ),
+        "service.about.closing": (
+            "Closing the tab does not stop a run that has already started, and it may still be "
+            "charged to your key."
+        ),
+        "service.about.privacy.title": "Your keys and your data",
+        "service.about.privacy.keys": (
+            "Your API key, and your ORCID credentials if you add them, are sent with each "
+            "request to our server, which uses them to make the calls. The server does not "
+            "store or log them."
+        ),
+        "service.about.privacy.tab": (
+            "In your browser they stay only in this tab: the page saves nothing in the browser."
+        ),
+        "service.about.privacy.provider": (
+            "The resource description and the text of its web page are sent to the LLM provider"
+            " you choose."
+        ),
+        "service.about.privacy.registries": (
+            "Names of organisations and people may be looked up in public registries such as "
+            "ROR, ISNI and ORCID."
+        ),
+        "service.about.batch.title": "Many resources at once (batch)",
+        "service.about.batch.intro": (
+            "This page processes one resource at a time. For batches, use the open-source "
+            "command line. You need git and uv."
+        ),
+        "service.about.batch.files": (
+            "Put one .json file per resource in a folder. Each file holds one JSON object, not "
+            "a list, and subfolders are not read."
+        ),
+        "service.about.batch.key": (
+            "Write your key in the .env file. The included configuration, config/agents.yaml, "
+            "uses the OpenCode provider (OPENCODE_API_KEY); to use another, change the provider"
+            " and model of each agent there."
+        ),
+        "service.about.batch.result": (
+            "Each resource gets its own CDIF file in out, such as out/air-quality.json, plus "
+            "one file per --export format. A resource that fails does not stop the others."
+        ),
+        "service.about.issue.title": "Something wrong or missing?",
+        "service.about.issue.note": (
+            "It opens GitHub in a new tab. Never paste API keys or other secrets into an issue."
+        ),
+        "service.report_issue": "Report an issue",
         "service.provider_label": "Provider",
         "service.provider_verified": "Provider checked with a real run.",
         "service.provider_unverified": (
