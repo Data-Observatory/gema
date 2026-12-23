@@ -369,3 +369,20 @@ def test_parity_with_the_shared_lists(config_path: Path) -> None:
     assert "base_url" not in text and "api_key_env" not in text
     unknown = client.get("/agents", params={"provider": CANARY})
     assert unknown.status_code == 422 and CANARY not in unknown.text
+
+
+def test_page_uses_known_strings_and_no_unsafe_dom(config_path: Path) -> None:
+    client = TestClient(create_app(config_path))
+    strings = client.get("/options").json()["strings"]
+    script = client.get("/app.js").text
+    # Every literal that looks like a key is one (passed to t, say, logLine or InputError).
+    used = set(re.findall(r'"((?:app|settings|agents|run|service)\.[a-z0-9_.]+)"', script))
+    used |= set(re.findall(r'data-i18n="([^"]+)"', client.get("/").text))
+    assert used
+    for language in ("es", "en"):
+        assert not sorted(used - set(strings[language]))
+    unsafe = (
+        r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|localStorage|sessionStorage"
+        r"|document\.cookie|eval\("
+    )
+    assert not re.findall(unsafe, script)

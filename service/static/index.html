@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="es">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,51 +8,134 @@
 </head>
 <body>
 <main>
-  <h1>GEMA</h1>
-  <p>Generate CDIF metadata for one resource with your own LLM API key.</p>
-  <p class="note">Your key and ORCID credentials pass through our server to make the calls.
-    They are not stored, and they stay only in this tab.</p>
+  <header>
+    <h1>GEMA</h1>
+    <label><span data-i18n="app.language.label">Language</span><select id="language"></select></label>
+  </header>
+  <p data-i18n="service.intro">Generate CDIF metadata for one resource with your own API key.</p>
+  <noscript><p>This page needs JavaScript.</p></noscript>
 
-  <form id="form" autocomplete="off">
-    <fieldset>
-      <legend>Resource</legend>
-      <label>URL (required)<input id="url" type="url" required maxlength="2000"></label>
-      <label>Title<input id="title" maxlength="500"></label>
-      <label>Description<textarea id="description" maxlength="5000" rows="3"></textarea></label>
-      <label>DOI<input id="doi" maxlength="200"></label>
-      <label>Hints (facts you have checked)
-        <textarea id="context_hints" maxlength="2000" rows="2"></textarea></label>
-    </fieldset>
-    <fieldset>
-      <legend>Model</legend>
-      <label>Provider and model<select id="menu"></select></label>
-      <label>API key<input id="api_key" type="password" required autocomplete="off"></label>
-    </fieldset>
-    <fieldset>
-      <legend>ORCID (optional, both or neither)</legend>
-      <label>Client ID<input id="orcid_client_id" autocomplete="off"></label>
-      <label>Client secret
-        <input id="orcid_client_secret" type="password" autocomplete="off"></label>
-    </fieldset>
-    <fieldset>
-      <legend>Extra formats</legend>
-      <label class="inline"><input type="checkbox" name="exports" value="datacite"> DataCite</label>
-      <label class="inline"><input type="checkbox" name="exports" value="croissant"> Croissant</label>
-    </fieldset>
-    <button id="submit" type="submit">Generate</button>
-  </form>
+  <nav role="tablist">
+    <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings"
+      aria-selected="false" data-i18n="app.tab.settings">Settings</button>
+    <button type="button" role="tab" id="tab-agents" aria-controls="panel-agents"
+      aria-selected="false" data-i18n="app.tab.agents">Agents</button>
+    <button type="button" role="tab" id="tab-run" aria-controls="panel-run"
+      aria-selected="true" data-i18n="app.tab.run">Run</button>
+  </nav>
 
-  <p id="status" role="status"></p>
-  <ul id="progress"></ul>
-  <section id="result" hidden>
-    <h2>Result</h2>
-    <p id="downloads"></p>
-    <ul id="warnings"></ul>
-    <pre id="cdif"></pre>
+  <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+    <h2 data-i18n="settings.title">Settings</h2>
+    <p class="note" data-i18n="settings.intro">Your key and ORCID credentials pass through our
+      server to make the calls. They are not stored, and they stay only in this tab.</p>
+    <form id="settings" autocomplete="off">
+      <label><span data-i18n="service.menu_label">Provider and model</span>
+        <select id="menu"></select></label>
+      <label><span data-i18n="service.key_label">API key</span>
+        <input id="api_key" type="password" autocomplete="off"></label>
+      <fieldset>
+        <legend data-i18n="settings.orcid.title">ORCID (optional)</legend>
+        <label><span data-i18n="service.orcid.id_label">Client ID</span>
+          <input id="orcid_client_id" autocomplete="off"></label>
+        <label><span data-i18n="service.orcid.secret_label">Client secret</span>
+          <input id="orcid_client_secret" type="password" autocomplete="off"></label>
+      </fieldset>
+    </form>
+  </section>
+
+  <section id="panel-agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
+    <h2 data-i18n="agents.title">Agents</h2>
+    <p data-i18n="agents.intro"></p>
+    <p id="agents-status" role="status"></p>
+    <div class="card">
+      <h3 data-i18n="agents.pipeline_behavior.title">Pipeline behavior</h3>
+      <p class="note" data-i18n="agents.pipeline_behavior.intro"></p>
+      <div id="flags"></div>
+    </div>
+    <div id="agents"></div>
+  </section>
+
+  <section id="panel-run" role="tabpanel" aria-labelledby="tab-run">
+    <h2 data-i18n="run.title">Run a resource</h2>
+
+    <div id="gate" class="card warning" hidden>
+      <h3 data-i18n="run.gate.title">Add an API key first</h3>
+      <button type="button" id="gate-button" data-i18n="run.gate.button">Go to Settings</button>
+    </div>
+
+    <form id="form" autocomplete="off" novalidate hidden>
+      <p>
+        <label class="inline"><input type="radio" name="mode" value="form" checked>
+          <span data-i18n="run.mode.form">Fill a form</span></label>
+        <label class="inline"><input type="radio" name="mode" value="paste">
+          <span data-i18n="run.mode.paste">Paste JSON</span></label>
+        <label class="inline"><input type="radio" name="mode" value="upload">
+          <span data-i18n="run.mode.upload">Upload a file</span></label>
+      </p>
+      <div id="mode-form"></div>
+      <div id="mode-paste" hidden>
+        <details>
+          <summary data-i18n="run.paste.help">What should this JSON look like?</summary>
+          <pre id="template"></pre>
+        </details>
+        <label><span data-i18n="run.paste.label">Paste raw JSON</span>
+          <textarea id="paste" rows="14"
+            placeholder='{"url": "...", "title": "...", "description": "..."}'></textarea></label>
+      </div>
+      <div id="mode-upload" hidden>
+        <label><span data-i18n="run.upload.label">Upload a .json input file</span>
+          <input id="upload" type="file" accept=".json,application/json"></label>
+        <p id="uploaded" class="note"></p>
+      </div>
+      <label class="inline"><input id="classify_subject" type="checkbox">
+        <span data-i18n="service.subject_label">Classify the Dataverse Subject</span></label>
+      <p><button id="submit" type="submit" data-i18n="run.button.run">Run</button></p>
+    </form>
+
+    <p id="status" role="status"></p>
+    <p id="notice" class="note"></p>
+
+    <div id="outcome" hidden>
+      <h3 id="outcome-title"></h3>
+      <p id="error" class="error" hidden></p>
+      <div id="running" hidden>
+        <span class="spinner"></span>
+        <span data-i18n="run.running.hint">This can take a minute or more.</span>
+        <p id="elapsed" class="note"></p>
+      </div>
+      <div id="actions" hidden>
+        <div id="downloads" hidden>
+          <label><span data-i18n="run.result.format_label">Export format</span>
+            <select id="format"></select></label>
+          <button type="button" id="download" data-i18n="run.result.download">Download</button>
+        </div>
+        <button type="button" id="again" data-i18n="run.result.run_another">Run another</button>
+      </div>
+      <p id="completed" class="note"></p>
+      <details>
+        <summary data-i18n="run.submitted_input">Submitted input</summary>
+        <pre id="submitted"></pre>
+      </details>
+      <p id="tokens" class="note"></p>
+      <div id="models" class="note" hidden>
+        <span data-i18n="run.models_used">Models used:</span>
+        <ul id="model-list"></ul>
+      </div>
+      <div id="warnings" class="card warning" hidden>
+        <strong data-i18n="run.result.warnings_title">Warnings</strong>
+        <ul id="warning-list"></ul>
+      </div>
+      <pre id="preview" hidden></pre>
+      <details id="log-details">
+        <summary id="log-summary"></summary>
+        <ul id="log"></ul>
+      </details>
+    </div>
   </section>
 
   <footer>
-    <a id="source" href="https://github.com/Data-Observatory/gema" rel="noreferrer">Source code</a>
+    <a id="source" href="https://github.com/Data-Observatory/gema" rel="noreferrer"
+      data-i18n="service.source">Source code</a>
     (AGPL-3.0)
   </footer>
 </main>
