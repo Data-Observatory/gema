@@ -271,6 +271,10 @@ def test_page_and_options(config_path: Path) -> None:
     assert [p["id"] for p in providers if p["verified"]] == ["opencode"]
     assert providers[0]["default_model"] == "deepseek-v4.1-flash"
     assert client.get("/app.js").status_code == client.get("/style.css").status_code == 200
+    linked = re.findall(r'(?:src|href)="(/[^"]+)"', page.text)
+    linked += re.findall(r'url\("(/[^"]+)"\)', client.get("/style.css").text)
+    assert {"/logo-do.svg", "/favicon.svg", "/inter-latin-variable.woff2"} <= set(linked)
+    assert all(client.get(path).status_code == 200 for path in linked)
     assert client.get("/healthz").status_code == 200
 
 

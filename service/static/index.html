@@ -4,25 +4,31 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GEMA: generate CDIF metadata</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<header class="site-header">
+  <div class="pill">
+    <span class="brand"><img src="/logo-do.svg" alt="Data Observatory" width="110" height="20">
+      <span>GEMA</span></span>
+    <nav role="tablist">
+      <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings"
+        aria-selected="false" data-i18n="app.tab.settings">Settings</button>
+      <button type="button" role="tab" id="tab-agents" aria-controls="panel-agents"
+        aria-selected="false" data-i18n="app.tab.agents">Agents</button>
+      <button type="button" role="tab" id="tab-run" aria-controls="panel-run"
+        aria-selected="true" data-i18n="app.tab.run">Run</button>
+    </nav>
+    <div id="language" class="langs" role="group" aria-label="Language"></div>
+  </div>
+</header>
 <main>
-  <header>
+  <div class="hero">
     <h1>GEMA</h1>
-    <label><span data-i18n="app.language.label">Language</span><select id="language"></select></label>
-  </header>
-  <p data-i18n="service.intro">Generate CDIF metadata for one resource with your own API key.</p>
+    <p data-i18n="service.intro">Generate CDIF metadata for one resource with your own API key.</p>
+  </div>
   <noscript><p>This page needs JavaScript.</p></noscript>
-
-  <nav role="tablist">
-    <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings"
-      aria-selected="false" data-i18n="app.tab.settings">Settings</button>
-    <button type="button" role="tab" id="tab-agents" aria-controls="panel-agents"
-      aria-selected="false" data-i18n="app.tab.agents">Agents</button>
-    <button type="button" role="tab" id="tab-run" aria-controls="panel-run"
-      aria-selected="true" data-i18n="app.tab.run">Run</button>
-  </nav>
 
   <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
     <h2 data-i18n="settings.title">Settings</h2>
@@ -144,12 +150,14 @@
     </div>
   </section>
 
-  <footer>
-    <a id="source" href="https://github.com/Data-Observatory/gema" rel="noreferrer"
-      data-i18n="service.source">Source code</a>
-    (AGPL-3.0)
-  </footer>
 </main>
+<footer>
+  <div>
+    <p><a id="source" href="https://github.com/Data-Observatory/gema" rel="noreferrer"><span
+      data-i18n="service.source">Source code</span> (AGPL-3.0)</a></p>
+    <p data-i18n="service.fonts">Fonts: Inter and Space Grotesk, SIL OFL 1.1.</p>
+  </div>
+</footer>
 <script src="/app.js"></script>
 </body>
 </html>

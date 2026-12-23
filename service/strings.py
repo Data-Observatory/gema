@@ -69,6 +69,7 @@ SERVICE_STRINGS: dict[str, dict[str, str]] = {
         "service.https_needed": "Esta página necesita HTTPS (o localhost).",
         "service.server_status": "El servidor respondió {status}.",
         "service.source": "Código fuente",
+        "service.fonts": "Tipografías: Inter y Space Grotesk, SIL OFL 1.1.",
         "service.error.page_unreadable": (
             "No se pudo leer la página. Añade un título o una descripción."
         ),
@@ -130,6 +131,7 @@ SERVICE_STRINGS: dict[str, dict[str, str]] = {
         "service.https_needed": "This page needs HTTPS (or localhost).",
         "service.server_status": "The server answered {status}.",
         "service.source": "Source code",
+        "service.fonts": "Fonts: Inter and Space Grotesk, SIL OFL 1.1.",
         "service.error.page_unreadable": (
             "The page could not be read. Add a title or a description."
         ),

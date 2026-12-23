@@ -54,6 +54,10 @@ function translatePage() {
   for (const node of document.querySelectorAll("[data-i18n-title]")) {
     node.title = t(node.dataset.i18nTitle);
   }
+  $("language").setAttribute("aria-label", t("app.language.label"));
+  for (const button of $("language").children) {
+    button.setAttribute("aria-pressed", String(button.lang === language));
+  }
   $("template").textContent = JSON.stringify(options.json_template[language], null, 2);
   if (agentsView) {
     for (const [list, agent] of agentsView.rows) {
@@ -564,9 +568,18 @@ async function start() {
   if (!response.ok) throw new Error(String(response.status));
   options = await response.json();
   language = chooseLanguage();
-  $("language").replaceChildren(
-    ...Object.entries(options.languages).map(([code, name]) => new Option(name, code)));
-  $("language").value = language;
+  $("language").replaceChildren(...Object.entries(options.languages).map(([code, name]) => {
+    const button = el("button", code.toUpperCase());
+    button.type = "button";
+    button.lang = code;
+    button.title = name;
+    button.addEventListener("click", () => {
+      language = code;
+      translatePage();
+      showProviderList();
+    });
+    return button;
+  }));
   provider = options.providers[0].id;
   $("source").href = options.source_url;
   buildFields();
@@ -574,11 +587,6 @@ async function start() {
   showProvider();
   translatePage();
 
-  $("language").addEventListener("change", () => {
-    language = $("language").value;
-    translatePage();
-    showProviderList();
-  });
   for (const tab of TABS) $(`tab-${tab}`).addEventListener("click", () => showTab(tab));
   $("provider").addEventListener("change", changeProvider);
   $("api_key").addEventListener("change", changeKey);
