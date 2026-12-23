@@ -3,6 +3,10 @@
 A bring-your-own-key web page and streaming API over the GEMA pipeline, for one record per
 request. AGPL-3.0-only.
 
+The page follows Visor's layout (Settings, read-only Agents, Run). Its input fields, export
+formats, pipeline flags and strings are the ones Visor uses (`metadata_enricher.ui_shared`
+and `exporters/registry.py`), so what is added there appears in both.
+
 ## Run locally
 
 ```bash
@@ -51,10 +55,22 @@ with the SHA-256 of the body (the page sends it).
 
 ## API
 
-`POST /generate` takes JSON: `resource` (`url`, optional `title`, `description`, `doi`,
-`context_hints`), `provider`, `model` (see `GET /options`), `api_key`, optional `exports`
-(`datacite`, `croissant`) and `orcid_client_id` with `orcid_client_secret` (both or neither).
+`POST /generate` takes JSON:
+
+- `resource`: any of `url`, `title`, `description`, `doi`, `publisher`, `frequency`,
+  `fetched_content`, `context_hints`, with at least one of `url`, `title`, `description`. The page
+  is fetched only when there is a `url` and no `fetched_content`. `EXCLUDED_FIELDS` in
+  `models.py` turns a field off.
+- `provider`, `model` (see `GET /options`) and `api_key`.
+- Optional `exports` (`datacite`, `croissant`, `dataverse`). The Dataverse Subject is "Other"
+  unless `classify_subject` is true, which makes one more LLM call on the caller's key.
+- Optional `orcid_client_id` with `orcid_client_secret` (both or neither).
+
 It returns server-sent events: `progress`, `heartbeat`, then `result` or `error`.
+
+`GET /options` gives what the page builds itself from: menu, fields, formats and strings.
+`GET /agents?provider=<menu name>` gives the agents and pipeline flags as they run with that
+provider.
 
 ## Settings
 
