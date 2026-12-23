@@ -117,7 +117,9 @@ class Job:
                 return
 
     def _format(self, name: str, data: dict[str, Any]) -> str:
-        text = json.dumps(data, ensure_ascii=False, default=str)
+        # ASCII only: a raw U+2028 ends the line for the page's parser, and a lone
+        # surrogate cannot be encoded. Either would lose a finished run.
+        text = json.dumps(data, default=str)
         for secret in self._secrets:
             text = text.replace(secret, _REDACTED)
         return f"event: {name}\ndata: {text}\n\n"

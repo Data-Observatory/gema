@@ -278,6 +278,15 @@ def test_examples(
     result_of(response.text)
 
 
+def test_events_are_single_line_ascii(config_path: Path) -> None:
+    """The page's parser stops at U+2028, which a page or a model can put in any text."""
+    client = TestClient(create_app(config_path))
+    title = "Gasto\u2028público"
+    response = client.post("/generate", json=payload(resource={"title": title}))
+    assert response.text.isascii()
+    assert result_of(response.text)["cdif"]["schema:name"] == title
+
+
 def test_title_without_url(config_path: Path) -> None:
     client = TestClient(create_app(config_path))
     stream = events(client.post("/generate", json=payload(resource={"title": "Spending"})).text)
