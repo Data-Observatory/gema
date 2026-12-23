@@ -7,7 +7,7 @@ const $ = (id) => document.getElementById(id);
 let options = null;
 let language = "es";
 let phase = "form"; // "form" | "running" | "result"
-let lastFailed = false;
+let mayStillRun = false; // the last request was lost without a definite answer
 let result = null;
 let agentsView = null; // {provider, data, rows}
 let started = 0;
@@ -389,7 +389,6 @@ function handle(name, data) {
     showResult(data);
     return true;
   } else if (name === "error") {
-    lastFailed = true;
     finishRun();
     say($("outcome-title"), "run.result.failure_title");
     sayServer($("error"), data.code, data.message);
@@ -436,8 +435,10 @@ async function send(resource, text) {
       body,
     });
     if (!response.ok) {
-      // Refused before any work: back to the form.
       const problem = await response.json().catch(() => ({}));
+      // The service's own refusals carry a code and come before any work. A bare 5xx is
+      // from the proxy in front of it, and the run may have started.
+      mayStillRun = !problem.code && response.status >= 500;
       clearInterval(timer);
       phase = "form";
       showPhase();
@@ -447,14 +448,14 @@ async function send(resource, text) {
     }
     await readEvents(response);
   } catch {
-    lastFailed = true;
+    mayStillRun = true;
     showFailure("service.connection_lost");
   }
 }
 
 async function generate(event) {
   event.preventDefault();
-  if (lastFailed && !confirm(t("service.retry_confirm"))) return;
+  if (mayStillRun && !confirm(t("service.retry_confirm"))) return;
   $("submit").disabled = true;
   clearText($("status"));
   clearText($("notice"));
@@ -464,7 +465,7 @@ async function generate(event) {
     if (input.ignored.length) {
       say($("notice"), "service.ignored_keys", { keys: input.ignored.join(", ") });
     }
-    lastFailed = false;
+    mayStillRun = false;
     await send(input.resource, input.text);
   } catch (error) {
     if (error instanceof InputError) say($("status"), error.key, error.args);
