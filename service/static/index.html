@@ -29,10 +29,21 @@
     <p class="note" data-i18n="settings.intro">Your key and ORCID credentials pass through our
       server to make the calls. They are not stored, and they stay only in this tab.</p>
     <form id="settings" autocomplete="off">
-      <label><span data-i18n="service.menu_label">Provider and model</span>
-        <select id="menu"></select></label>
+      <label><span data-i18n="service.provider_label">Provider</span>
+        <select id="provider"></select></label>
+      <p id="provider-note" class="note"></p>
       <label><span data-i18n="service.key_label">API key</span>
         <input id="api_key" type="password" autocomplete="off"></label>
+      <p><button type="button" id="load-models" data-i18n="service.models.load">Load models</button>
+        <span id="models-status" class="note" role="status"></span></p>
+      <div id="model-picker" hidden>
+        <label><span data-i18n="service.models.filter">Filter the list</span>
+          <input id="model-filter" type="search" autocomplete="off"></label>
+        <label><span data-i18n="service.models.pick">Choose a model</span>
+          <select id="model-options"></select></label>
+      </div>
+      <label><span data-i18n="service.model_label">Model</span>
+        <input id="model" autocomplete="off" spellcheck="false" maxlength="200"></label>
       <fieldset>
         <legend data-i18n="settings.orcid.title">ORCID (optional)</legend>
         <label><span data-i18n="service.orcid.id_label">Client ID</span>

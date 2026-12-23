@@ -29,14 +29,28 @@ class StubServer(ThreadingHTTPServer):
         # Limits the failure to the structured-output call of this response model.
         self.failing_tool: str | None = None
         self.delay = 0.0
+        # Sent as the Location of a failure; paths of the POSTs received.
+        self.location: str | None = None
+        self.paths: list[str] = []
+        # Headers of each GET /models, and what it lists.
+        self.listings: list[dict[str, str]] = []
+        self.models = ["deepseek-v4.1-flash", "deepseek-v4.2-flash", "other/model"]
 
 
 class _Handler(BaseHTTPRequestHandler):
     server: StubServer
 
+    def do_GET(self) -> None:  # noqa: N802 - name set by http.server
+        self.server.listings.append({k.lower(): v for k, v in self.headers.items()})
+        if self.server.failure is not None:
+            self._send(*self.server.failure)
+            return
+        self._send(200, json.dumps({"data": [{"id": m} for m in self.server.models]}))
+
     def do_POST(self) -> None:  # noqa: N802 - name set by http.server
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         headers = {k.lower(): v for k, v in self.headers.items()}
+        self.server.paths.append(self.path)
         self.server.requests.append((headers, body))
         if self.server.delay:
             time.sleep(self.server.delay)
@@ -50,6 +64,8 @@ class _Handler(BaseHTTPRequestHandler):
         data = payload.encode()
         self.send_response(status)
         self.send_header("content-type", "application/json")
+        if self.server.location:
+            self.send_header("location", self.server.location)
         self.send_header("content-length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)

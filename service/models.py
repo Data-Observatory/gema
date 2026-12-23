@@ -1,13 +1,23 @@
-"""Request schema of ``POST /generate``. Unknown fields are rejected."""
+"""Request schemas of the POST routes. Unknown fields are rejected.
+
+Validate with ``context={"providers": <the offered names>}``.
+"""
 
 from __future__ import annotations
 
 import re
 from metadata_enricher.exporters.registry import EXPORT_FORMATS
 from metadata_enricher.ui_shared.fields import INPUT_FIELDS, REQUIRE_ONE_OF
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
-
-from service.menu import MENU
+from metadata_enricher.ui_shared.model_catalog import MODEL_ID_PATTERN
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 # Shared input fields the service does not accept; naming one here turns it off.
 EXCLUDED_FIELDS: frozenset[str] = frozenset()
@@ -19,13 +29,41 @@ EXTRA_FORMATS = tuple(f.id for f in EXPORT_FORMATS if not f.primary)
 _SECRET_PATTERN = r"^[\x21-\x7e]+$"
 
 
-class GenerateRequest(BaseModel):
+class ProviderRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    resource: dict[str, str | None]
     provider: str
-    model: str
+
+    @field_validator("provider")
+    @classmethod
+    def _check_provider(cls, value: str, info: ValidationInfo) -> str:
+        if value not in (info.context or {}).get("providers", ()):
+            raise ValueError("unknown provider")
+        return value
+
+
+class AgentsRequest(ProviderRequest):
+    """``POST /agents``: the model may still be unchosen."""
+
+    model: str = Field(default="", max_length=200, pattern=f"^$|{MODEL_ID_PATTERN}")
+
+
+class KeyedRequest(ProviderRequest):
+    """``POST /models``: list what the caller's key can use."""
+
     api_key: SecretStr
+
+    @field_validator("api_key")
+    @classmethod
+    def _check_key(cls, value: SecretStr) -> SecretStr:
+        return _secret(value)
+
+
+class GenerateRequest(KeyedRequest):
+    """``POST /generate``."""
+
+    resource: dict[str, str | None]
+    model: str = Field(max_length=200, pattern=MODEL_ID_PATTERN)
     exports: list[str] = Field(default_factory=list, max_length=len(EXPORT_FORMATS))
     # One more LLM call on the caller's key, for the Dataverse export's Subject.
     classify_subject: bool = False
@@ -57,11 +95,6 @@ class GenerateRequest(BaseModel):
             raise ValueError(f"must be chosen from: {', '.join(EXTRA_FORMATS)}")
         return value
 
-    @field_validator("api_key")
-    @classmethod
-    def _check_key(cls, value: SecretStr) -> SecretStr:
-        return _secret(value)
-
     @field_validator("orcid_client_id", "orcid_client_secret", mode="before")
     @classmethod
     def _blank_is_none(cls, value: object) -> object:
@@ -74,9 +107,9 @@ class GenerateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> GenerateRequest:
-        entry = MENU.get(self.provider)
-        if entry is None or entry.model != self.model:
-            raise ValueError("provider and model must be one of the menu entries")
+        # A key pasted into the model field would be sent and shown as a model name.
+        if self.api_key.get_secret_value() in self.model:
+            raise ValueError("model: this looks like the API key")
         if (self.orcid_client_id is None) != (self.orcid_client_secret is None):
             raise ValueError("give both the ORCID client ID and secret, or neither")
         return self

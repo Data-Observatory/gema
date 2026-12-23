@@ -15,7 +15,11 @@ from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from metadata_enricher.config.models import DataverseExportConfig, PipelineConfig
+from metadata_enricher.config.models import (
+    DataverseExportConfig,
+    PipelineConfig,
+    ProviderConfig,
+)
 from metadata_enricher.enrichers.content_fetcher import fetch_page_content
 from metadata_enricher.enrichers.net_guard import FetchGuard
 from metadata_enricher.exporters.registry import (
@@ -34,8 +38,8 @@ from metadata_enricher.schemas import get_registry
 from metadata_enricher.types import MetadataDocument, ResourceDescription, TokenUsage
 from metadata_enricher.ui_shared.errors import is_auth_error
 
-from service.menu import MENU, config_for, dataverse_for
 from service.models import GenerateRequest
+from service.providers import config_for, dataverse_for
 
 # Under the package's name: while redacting, records of any other logger are replaced whole,
 # which would hide even the error class from the operator.
@@ -76,14 +80,15 @@ class Job:
     def __init__(
         self,
         request: GenerateRequest,
+        provider: ProviderConfig,
         config: PipelineConfig,
         dataverse: DataverseExportConfig,
         limits: Limits,
         exit_process: Callable[[], None],
     ) -> None:
         self._request = request
-        self._entry = MENU[request.provider]
-        self._config = config_for(config, self._entry)
+        self._provider = provider
+        self._config = config_for(config, provider, request.model)
         self._dataverse = dataverse
         self._limits = limits
         self._exit_process = exit_process
@@ -195,7 +200,7 @@ class Job:
         )
         pipeline = Pipeline(
             self._config,
-            max_workers=_MAX_WORKERS,
+            max_workers=self._provider.max_workers or _MAX_WORKERS,
             options=options,
             on_progress=self._progress,
         )
@@ -274,7 +279,9 @@ class Job:
     ) -> ExportPayload:
         """The Dataverse export, with the Subject call only if asked for and there is time."""
         request = self._request
-        plain = ExportContext(dataverse=dataverse_for(self._dataverse, self._entry, False))
+        plain = ExportContext(
+            dataverse=dataverse_for(self._dataverse, self._provider, request.model, False)
+        )
         if not request.classify_subject:
             return export.convert(document, plain)
         left = deadline - time.monotonic()
@@ -283,8 +290,8 @@ class Job:
             return export.convert(document, plain)
         budget = RunBudget(_SUBJECT_REQUESTS, min(_SUBJECT_SECONDS, left))
         context = ExportContext(
-            dataverse=dataverse_for(self._dataverse, self._entry, True),
-            provider=next(p for p in self._config.providers if p.name == request.provider),
+            dataverse=dataverse_for(self._dataverse, self._provider, request.model, True),
+            provider=self._provider,
             api_key=request.api_key.get_secret_value(),
             isolated=True,
             budget=budget,
@@ -297,5 +304,5 @@ class Job:
             return export.convert(document, plain)
         finally:
             alive.extend(budget.alive_workers())
-        models[self._dataverse.agent.id] = payload.token_usage.model or self._entry.model
+        models[self._dataverse.agent.id] = payload.token_usage.model or request.model
         return payload

@@ -21,14 +21,24 @@ docker build -f service/Dockerfile -t gema-service .
 docker run --rm -p 127.0.0.1:8080:8080 gema-service
 ```
 
-Each request brings its own OpenCode or OpenRouter key; the server holds none. The page's
-request hashing needs HTTPS or localhost.
+Each request brings its own provider key; the server holds none. The page's request hashing
+needs HTTPS or localhost.
+
+## Providers and models
+
+The page offers every preset of `config/providers.yaml` with a hosted HTTPS `base_url` (plus
+`openai`), so a provider added there for Visor appears here too. Its `service:` block sets labels,
+the `verified` mark (a real run has succeeded) and prefilled models. The model list is fetched
+from the provider with the caller's key; an id can also be typed. Per-model request settings are
+in `metadata_enricher/llm/quirks.py`. Anthropic is left out: its OpenAI-compatible endpoint
+refuses the temperature, and on some models the forced tool choice, that structured output sends.
 
 ## Without a key
 
 `python -m service.tests.stub_llm 8099` answers like an OpenAI-compatible endpoint. Point the
-`base_url` of the `opencode` provider in a copy of `config/agents.yaml` at it and start the
-service with `GEMA_SERVICE_CONFIG=/path/to/copy.yaml`.
+`base_url` of the `opencode` provider in a copy of `config/providers.yaml` at
+`http://127.0.0.1:8099/v1` and start the service with
+`GEMA_SERVICE_PROVIDERS=/path/to/copy.yaml GEMA_SERVICE_ALLOW_LOOPBACK=1`.
 
 ## AWS dev deployment
 
@@ -61,23 +71,25 @@ with the SHA-256 of the body (the page sends it).
   `fetched_content`, `context_hints`, with at least one of `url`, `title`, `description`. The page
   is fetched only when there is a `url` and no `fetched_content`. `EXCLUDED_FIELDS` in
   `models.py` turns a field off.
-- `provider`, `model` (see `GET /options`) and `api_key`.
+- `provider` (see `GET /options`), `model` and `api_key`.
 - Optional `exports` (`datacite`, `croissant`, `dataverse`). The Dataverse Subject is "Other"
   unless `classify_subject` is true, which makes one more LLM call on the caller's key.
 - Optional `orcid_client_id` with `orcid_client_secret` (both or neither).
 
 It returns server-sent events: `progress`, `heartbeat`, then `result` or `error`.
 
-`GET /options` gives what the page builds itself from: menu, fields, formats and strings.
-`GET /agents?provider=<menu name>` gives the agents and pipeline flags as they run with that
-provider.
+`GET /options` gives what the page builds itself from: providers, fields, formats and strings.
+`POST /agents` with `provider` and `model` gives the agents and pipeline flags as they run with
+them. `POST /models` with `provider` and `api_key` lists the provider's model ids.
 
 ## Settings
 
 | Variable | Default | |
 |---|---|---|
 | `GEMA_SERVICE_HOST` / `GEMA_SERVICE_PORT` | `127.0.0.1` / `8080` | Listen address |
-| `GEMA_SERVICE_CONFIG` | `config/agents.yaml` | Agents and provider endpoints |
+| `GEMA_SERVICE_CONFIG` | `config/agents.yaml` | Agents |
+| `GEMA_SERVICE_PROVIDERS` | `config/providers.yaml` | Provider endpoints |
+| `GEMA_SERVICE_ALLOW_LOOPBACK` | unset | `1` accepts `http://127.0.0.1` endpoints (stubs only) |
 | `GEMA_SOURCE_URL` | the GitHub repository | The page's source-code link; set it to the deployed source |
 
 A run has a 240 s deadline and the request a 270 s limit. If work outlives either, the process

@@ -9,7 +9,13 @@ let language = "es";
 let phase = "form"; // "form" | "running" | "result"
 let mayStillRun = false; // the last request was lost without a definite answer
 let result = null;
-let agentsView = null; // {provider, data, rows}
+let agentsView = null; // {id, data, rows}
+let provider = ""; // the one whose key and model the Settings inputs hold
+// Per provider, in tab memory only: a key is only ever sent for the provider it was typed for.
+const keys = new Map();
+const chosen = new Map();
+const lists = new Map();
+let listing = 0; // the latest model-list request; earlier answers are dropped
 let started = 0;
 let timer = null;
 
@@ -56,6 +62,12 @@ function translatePage() {
   }
 }
 
+function showProviderList() {
+  $("provider").replaceChildren(...options.providers.map((entry) => new Option(
+    entry.verified ? `${entry.label} (${t("service.verified_mark")})` : entry.label, entry.id)));
+  $("provider").value = provider;
+}
+
 function chooseLanguage() {
   for (const wanted of navigator.languages || [navigator.language]) {
     const code = String(wanted).slice(0, 2).toLowerCase();
@@ -77,23 +89,106 @@ function showTab(name) {
   if (name === "run") showPhase();
 }
 
-function selectedEntry() {
-  return options.menu[Number($("menu").value)];
+// Hash and send the very same bytes (CloudFront requires the hash of a POST body).
+async function post(path, payload) {
+  const body = new TextEncoder().encode(JSON.stringify(payload));
+  return fetch(path, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-amz-content-sha256": await sha256Hex(body) },
+    body,
+  });
+}
+
+async function sha256Hex(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// -- provider and model --
+
+function providerEntry() {
+  return options.providers.find((entry) => entry.id === provider);
+}
+
+function showProvider() {
+  say($("provider-note"), providerEntry().verified
+    ? "service.provider_verified" : "service.provider_unverified");
+  $("api_key").value = keys.get(provider) ?? "";
+  $("model").value = chosen.get(provider) ?? providerEntry().default_model;
+  $("model-filter").value = "";
+  clearText($("models-status"));
+  showModels();
+}
+
+function changeProvider() {
+  keys.set(provider, $("api_key").value);
+  chosen.set(provider, $("model").value);
+  listing += 1;
+  provider = $("provider").value;
+  showProvider();
+  if (!lists.has(provider) && $("api_key").value.trim()) loadModels();
+}
+
+function changeKey() {
+  keys.set(provider, $("api_key").value);
+  listing += 1;
+  lists.delete(provider);
+  clearText($("models-status"));
+  showModels();
+  if ($("api_key").value.trim()) loadModels();
+}
+
+// Model ids come from the provider: they only ever become text, never markup.
+function showModels() {
+  const models = lists.get(provider) ?? [];
+  const wanted = $("model-filter").value.trim().toLowerCase();
+  const shown = models.filter((model) => model.toLowerCase().includes(wanted));
+  $("model-picker").hidden = !models.length;
+  const first = say(new Option("", ""), "service.models.pick");
+  $("model-options").replaceChildren(first, ...shown.map((model) => new Option(model, model)));
+  $("model-options").value = shown.includes($("model").value) ? $("model").value : "";
+}
+
+async function loadModels() {
+  const request = ++listing;
+  const id = provider;
+  const key = $("api_key").value.trim();
+  const status = $("models-status");
+  if (!key) return void say(status, "service.models.need_key");
+  if (!globalThis.crypto?.subtle) return void say(status, "service.https_needed");
+  say(status, "service.models.loading");
+  let models = null;
+  let failure = "service.models.failed";
+  try {
+    const response = await post("/models", { provider: id, api_key: key });
+    const data = await response.json();
+    if (response.ok) models = data.models;
+    else if (data.code === "auth_failed") failure = "service.models.auth";
+  } catch {
+    failure = "service.connection_lost";
+  }
+  if (request !== listing) return;
+  if (!models) return void say(status, failure);
+  lists.set(id, models);
+  showModels();
+  if (models.length) say(status, "service.models.loaded", { count: models.length });
+  else say(status, "service.models.none");
 }
 
 // -- agents tab (read-only) --
 
 async function loadAgents() {
   if (!options) return;
-  const { provider } = selectedEntry();
-  if (agentsView?.provider === provider) return;
-  const view = { provider, rows: [] };
+  const model = $("model").value.trim();
+  const id = JSON.stringify([provider, model]);
+  if (agentsView?.id === id) return;
+  const view = { id, rows: [] };
   agentsView = view;
   clearText($("agents-status"));
   $("flags").replaceChildren();
   $("agents").replaceChildren();
   try {
-    const response = await fetch(`/agents?provider=${encodeURIComponent(provider)}`);
+    const response = await post("/agents", { provider, model });
     if (!response.ok) throw new Error(String(response.status));
     view.data = await response.json();
   } catch {
@@ -230,14 +325,15 @@ function requestBody(resource) {
   if (!options.require_one_of.some((name) => name in resource)) {
     throw new InputError("run.error.fill_one");
   }
-  const entry = selectedEntry();
+  const model = $("model").value.trim();
+  if (!model) throw new InputError("service.model_needed");
   const clientId = $("orcid_client_id").value.trim();
   const clientSecret = $("orcid_client_secret").value.trim();
   if (Boolean(clientId) !== Boolean(clientSecret)) throw new InputError("service.orcid.both");
   return {
     resource,
-    provider: entry.provider,
-    model: entry.model,
+    provider,
+    model,
     api_key: $("api_key").value.trim(),
     // Computed in the same run, so the format picker needs no second request.
     exports: options.formats.filter((f) => !f.primary).map((f) => f.id),
@@ -418,22 +514,11 @@ async function readEvents(response) {
   throw new Error("stream ended early");
 }
 
-async function sha256Hex(bytes) {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 async function send(resource, text) {
-  // Hash and send the very same bytes.
-  const body = new TextEncoder().encode(JSON.stringify(requestBody(resource)));
-  const hash = await sha256Hex(body);
+  const payload = requestBody(resource);
   startRun(text);
   try {
-    const response = await fetch("/generate", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-amz-content-sha256": hash },
-      body,
-    });
+    const response = await post("/generate", payload);
     if (!response.ok) {
       const problem = await response.json().catch(() => ({}));
       // The service's own refusals carry a code and come before any work. A bare 5xx is
@@ -483,17 +568,26 @@ async function start() {
   $("language").replaceChildren(
     ...Object.entries(options.languages).map(([code, name]) => new Option(name, code)));
   $("language").value = language;
-  $("menu").replaceChildren(...options.menu.map((entry, i) =>
-    new Option(`${entry.label}: ${entry.model}`, String(i))));
+  provider = options.providers[0].id;
   $("source").href = options.source_url;
   buildFields();
+  showProviderList();
+  showProvider();
   translatePage();
 
   $("language").addEventListener("change", () => {
     language = $("language").value;
     translatePage();
+    showProviderList();
   });
   for (const tab of TABS) $(`tab-${tab}`).addEventListener("click", () => showTab(tab));
+  $("provider").addEventListener("change", changeProvider);
+  $("api_key").addEventListener("change", changeKey);
+  $("load-models").addEventListener("click", loadModels);
+  $("model-filter").addEventListener("input", showModels);
+  $("model-options").addEventListener("change", () => {
+    if ($("model-options").value) $("model").value = $("model-options").value;
+  });
   $("gate-button").addEventListener("click", () => showTab("settings"));
   $("settings").addEventListener("submit", (event) => event.preventDefault());
   for (const radio of document.querySelectorAll("input[name=mode]")) {
