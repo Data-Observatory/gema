@@ -32,6 +32,8 @@ flowchart LR
 | Service | What it does here |
 |---|---|
 | CloudFront | Public address and HTTPS. Forwards to Lambda and signs each request. Caches nothing. |
+| ACM (us-east-1) | Certificate for `gema.dataobservatory.net`, requested outside the stack. |
+| Route 53 (DNS account) | Validation CNAME and `A`/`AAAA` aliases, made by hand; not part of the stack. |
 | Lambda | Runs the whole app. Scales to zero when idle. Capped at 20 concurrent runs. |
 | Lambda function URL | How CloudFront reaches Lambda, streaming the response. Rejects unsigned requests. |
 | IAM | A role for the function (logging only) and permission for this CloudFront distribution to call it. |
