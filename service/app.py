@@ -43,11 +43,23 @@ _SOURCE_URL = "https://github.com/Data-Observatory/gema"
 _HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+        "img-src 'self'; font-src 'self'; "
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
+}
+# The page's files. The media types are given: a slim image may not know all the extensions.
+_PAGE = {
+    "/": ("index.html", "text/html"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/style.css": ("style.css", "text/css"),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+    "/logo-do.svg": ("logo-do.svg", "image/svg+xml"),
+    "/inter-latin-variable.woff2": ("inter-latin-variable.woff2", "font/woff2"),
+    "/space-grotesk-latin-variable.woff2": ("space-grotesk-latin-variable.woff2", "font/woff2"),
+    "/fonts-OFL.txt": ("fonts-OFL.txt", "text/plain"),
 }
 _FIELDS = frozenset(GenerateRequest.model_fields) | {f.name for f in INPUT_FIELDS}
 
@@ -194,14 +206,14 @@ def create_app(
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-    def static(name: str) -> Callable[[], Response]:
+    def static(name: str, media_type: str) -> Callable[[], Response]:
         def serve() -> Response:
-            return FileResponse(_STATIC / name, headers=_HEADERS)
+            return FileResponse(_STATIC / name, media_type=media_type, headers=_HEADERS)
 
         return serve
 
-    for route, name in (("/", "index.html"), ("/app.js", "app.js"), ("/style.css", "style.css")):
-        app.add_api_route(route, static(name), methods=["GET"])
+    for route, (name, media_type) in _PAGE.items():
+        app.add_api_route(route, static(name, media_type), methods=["GET"])
 
     page_options = _options(source_url, providers)
 
