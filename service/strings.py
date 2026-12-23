@@ -29,7 +29,7 @@ SERVICE_STRINGS: dict[str, dict[str, str]] = {
         "agents.prompt_readonly": "Instrucciones del agente (solo lectura)",
         # -- only on the page --
         "service.intro": (
-            "Genera metadatos de investigación de un recurso con tu propia clave de API."
+            "Genera metadatos sobre recursos utilizando LLMs (usando tu propia clave de API)."
         ),
         "service.tab.about": "Acerca de",
         "service.about.title": "¿Qué es GEMA?",
@@ -39,6 +39,13 @@ SERVICE_STRINGS: dict[str, dict[str, str]] = {
             "DOI."
         ),
         "service.about.formats": "Formatos de salida, con más en camino:",
+        "service.about.model.title": "Modelo y clave de API",
+        "service.about.model.what": (
+            "GEMA está optimizado para DeepSeek V4.1 Flash, que es barato y rápido. Puedes "
+            "obtener una clave para usarlo en, entre otros:"
+        ),
+        "service.about.model.tried": "(probado con GEMA)",
+        "service.about.model.deepseek": "(allí el modelo se llama deepseek-flash)",
         "service.about.steps.title": "Cómo usarlo",
         "service.about.steps.key": "En Configuración, elige un proveedor y pega tu clave de API.",
         "service.about.steps.model": (
@@ -76,7 +83,9 @@ SERVICE_STRINGS: dict[str, dict[str, str]] = {
             "Los nombres de organizaciones y personas pueden consultarse en registros públicos "
             "como ROR, ISNI y ORCID."
         ),
-        "service.about.batch.title": "Muchos recursos a la vez (por lotes)",
+        "service.about.batch.title": (
+            "Usuarios avanzados: procesar muchos recursos a la vez desde la línea de comandos"
+        ),
         "service.about.batch.intro": (
             "Esta página procesa un recurso a la vez. Para lotes, usa la línea de comandos de "
             "código abierto. Necesitas git y uv."
@@ -163,7 +172,7 @@ SERVICE_STRINGS: dict[str, dict[str, str]] = {
         ),
         "agents.prompt_readonly": "Prompt (read-only)",
         # -- only on the page --
-        "service.intro": "Generate research metadata for one resource with your own API key.",
+        "service.intro": "Generate metadata about resources using LLMs (with your own API key).",
         "service.tab.about": "About",
         "service.about.title": "What is GEMA?",
         "service.about.what": (
@@ -171,6 +180,13 @@ SERVICE_STRINGS: dict[str, dict[str, str]] = {
             " of a resource: a URL, a title, a description or a DOI."
         ),
         "service.about.formats": "Output formats, with more to come:",
+        "service.about.model.title": "Model and API key",
+        "service.about.model.what": (
+            "GEMA is optimized for DeepSeek V4.1 Flash, which is cheap and fast. You can get a "
+            "key for it from, among others:"
+        ),
+        "service.about.model.tried": "(tried with GEMA)",
+        "service.about.model.deepseek": "(there the model is called deepseek-flash)",
         "service.about.steps.title": "How to use it",
         "service.about.steps.key": "In Settings, choose a provider and paste your API key.",
         "service.about.steps.model": "Press Load models and choose a model, or type its id.",
@@ -204,7 +220,9 @@ SERVICE_STRINGS: dict[str, dict[str, str]] = {
             "Names of organisations and people may be looked up in public registries such as "
             "ROR, ISNI and ORCID."
         ),
-        "service.about.batch.title": "Many resources at once (batch)",
+        "service.about.batch.title": (
+            "Advanced users: run many resources at once from the command line"
+        ),
         "service.about.batch.intro": (
             "This page processes one resource at a time. For batches, use the open-source "
             "command line. You need git and uv."

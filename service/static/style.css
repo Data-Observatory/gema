@@ -108,6 +108,21 @@ fieldset {
 }
 legend { padding: 0 0.25rem; font-weight: 600; }
 summary { cursor: pointer; font-size: 0.875rem; font-weight: 500; margin: 0.5rem 0; }
+.advanced {
+  margin: 1.5rem 0; padding: 0 1.25rem; background: var(--zinc-50);
+  border: 1px solid var(--zinc-200); border-radius: 1rem;
+}
+.advanced summary {
+  display: flex; align-items: center; gap: 0.75rem; margin: 0; padding: 0.875rem 0;
+  list-style: none;
+}
+.advanced summary::-webkit-details-marker { display: none; }
+.advanced summary::before {
+  content: ""; flex: none; width: 0.4rem; height: 0.4rem; border: solid var(--zinc-600);
+  border-width: 2px 2px 0 0; transform: rotate(45deg);
+}
+.advanced[open] summary::before { transform: rotate(135deg); }
+.advanced pre { background: #fff; }
 
 /* -- cards, results -- */
 

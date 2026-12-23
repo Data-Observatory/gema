@@ -287,6 +287,10 @@ def test_about_is_the_landing_tab(config_path: Path) -> None:
     assert len(links) == 2
     for link in links:
         assert 'target="_blank"' in link and 'rel="noopener noreferrer"' in link
+    # Everything with code is for advanced users: collapsed until asked for.
+    advanced = re.search(r'<details class="advanced">.*?</details>', page, re.DOTALL)
+    assert advanced is not None
+    assert page.count("<pre tabindex") == advanced[0].count("<pre tabindex") == 2
 
 
 def result_of(response_text: str) -> dict[str, Any]:

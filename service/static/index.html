@@ -29,7 +29,8 @@
 <main>
   <div class="hero">
     <h1>GEMA</h1>
-    <p data-i18n="service.intro">Generate research metadata for one resource with your own API key.</p>
+    <p data-i18n="service.intro">Generate metadata about resources using LLMs (with your own API
+      key).</p>
   </div>
   <noscript><p>This page needs JavaScript.</p></noscript>
 
@@ -39,6 +40,23 @@
       minimal description of a resource: a URL, a title, a description or a DOI.</p>
     <p data-i18n="service.about.formats">Output formats, with more to come:</p>
     <ul id="format-list"></ul>
+
+    <h3 data-i18n="service.about.model.title">Model and API key</h3>
+    <p data-i18n="service.about.model.what">GEMA is optimized for DeepSeek V4.1 Flash, which is
+      cheap and fast. You can get a key for it from, among others:</p>
+    <ul>
+      <li><a href="https://opencode.ai/docs/console/go/" target="_blank"
+        rel="noopener noreferrer">OpenCode Go</a> <span data-i18n="service.about.model.tried">(tried with GEMA)</span></li>
+      <li><a href="https://openrouter.ai/settings/keys" target="_blank"
+        rel="noopener noreferrer">OpenRouter</a></li>
+      <li><a href="https://platform.deepseek.com/api_keys" target="_blank"
+        rel="noopener noreferrer">DeepSeek</a> <span data-i18n="service.about.model.deepseek">(there the model is
+        called deepseek-flash)</span></li>
+      <li><a href="https://deepinfra.com/dash/keys" target="_blank"
+        rel="noopener noreferrer">DeepInfra</a></li>
+      <li><a href="https://novita.ai/settings/key-management" target="_blank"
+        rel="noopener noreferrer">Novita AI</a></li>
+    </ul>
 
     <h3 data-i18n="service.about.steps.title">How to use it</h3>
     <ol>
@@ -70,7 +88,9 @@
         looked up in public registries such as ROR, ISNI and ORCID.</li>
     </ul>
 
-    <h3 data-i18n="service.about.batch.title">Many resources at once (batch)</h3>
+    <details class="advanced">
+      <summary data-i18n="service.about.batch.title">Advanced users: run many resources at once from
+        the command line</summary>
     <p data-i18n="service.about.batch.intro">This page processes one resource at a time. For batches,
       use the open-source command line. You need git and uv.</p>
     <p data-i18n="service.about.batch.files">Put one .json file per resource in a folder. Each file
@@ -94,6 +114,7 @@ uv run gema process batch --config config/agents.yaml --output out \
     <p data-i18n="service.about.batch.result">Each resource gets its own CDIF file in out, such as
       out/air-quality.json, plus one file per --export format. A resource that fails does not stop
       the others.</p>
+    </details>
 
     <h3 data-i18n="service.about.issue.title">Something wrong or missing?</h3>
     <p><a class="button" href="https://github.com/Data-Observatory/gema/issues/new" target="_blank"
