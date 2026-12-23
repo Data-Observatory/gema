@@ -111,7 +111,7 @@ while you flip over to Settings and back).
   select populated from `pipeline_config.providers` — always a valid
   choice by construction. `model` is a combobox: no options until
   "Refresh models" fetches that provider's own `/models` list
-  (`visor/model_catalog.py`, using the key saved in Settings), and any
+  (`ui_shared/model_catalog.py`, using the key saved in Settings), and any
   typed model id is always accepted — never a hardcoded/curated list,
   which would go stale and imply only listed models work. A "switch
   provider for all agents" card sets every agent at once. Pipeline
