@@ -30,6 +30,7 @@ from metadata_enricher.config.models import (
     ProviderConfig,
     ReasoningEffort,
 )
+from metadata_enricher.ui_shared.agents import BEHAVIOR_FLAGS
 
 _REASONING_EFFORT_VALUES = frozenset(get_args(ReasoningEffort))
 
@@ -247,15 +248,7 @@ def apply_to_environ(settings: VisorSettings) -> None:
             os.environ[key] = value
 
 
-PIPELINE_BEHAVIOR_FLAGS = (
-    "enable_content_fetch",
-    "enable_js_render_fallback",
-    "enable_doi_resolution",
-    "enable_identifier_enrichment",
-    "validate_pids",
-    "validate_pids_live",
-    "validate_shacl_conformance",
-)
+PIPELINE_BEHAVIOR_FLAGS = tuple(flag.field for flag in BEHAVIOR_FLAGS)
 
 
 def apply_agent_overrides(

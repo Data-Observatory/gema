@@ -20,16 +20,19 @@ exporters/
 ├── __init__.py       # Re-exports every exporter's public result type + entry function
 ├── dataverse.py       # CDIF MetadataDocument -> Dataverse native dataset JSON (POST-ready)
 ├── datacite.py        # CDIF MetadataDocument -> DataCite 4.6 native dict (reverse crosswalk)
-└── croissant.py        # CDIF MetadataDocument -> MLCommons Croissant Dataset JSON-LD
+├── croissant.py        # CDIF MetadataDocument -> MLCommons Croissant Dataset JSON-LD
+└── registry.py         # EXPORT_FORMATS: the download formats every UI offers
 ```
 
 ## WHERE EXPORTS ARE TRIGGERED
 
 - **CLI**: `gema process ... --output OUT --export datacite [--export croissant]`
-  (`cli.py`'s `_EXPORT_FORMATS` / `_write_export`) writes `OUT.datacite.json` /
+  (`cli.py`'s `_write_export`; every registered format with no LLM call) writes `OUT.datacite.json` /
   `OUT.croissant.json` next to the primary CDIF file. It requires `--output`, and an export
   failure becomes a warning (exit 2), never a blocked primary output. Dataverse has no CLI
   flag.
+- **Public service**: `service/runner.py` converts the requested formats from the registry.
+  Its Dataverse Subject call is an opt-in, on the caller's key.
 - **Visor**: the Run tab's "Export format" select + Download button
   (`visor/pages/run_page.py`) offers CDIF, DataCite, Croissant, and Dataverse. Dataverse
   appears only when `config/dataverse_export.yaml` loaded. Its classifier

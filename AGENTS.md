@@ -23,8 +23,8 @@ Guidance for coding agents (Claude Code, Codex, etc.) working in this repository
 uv sync --extra dev                                    # install (uv only — never pip install)
 
 make test                                               # pytest -m "not live" + coverage (--cov=metadata_enricher)
-make lint                                               # ruff check src/ tests/ scripts/
-make typecheck                                          # mypy src/ scripts/ (strict)
+make lint                                               # ruff check src/ tests/ scripts/ service/
+make typecheck                                          # mypy src/ scripts/ service/ (strict)
 make test-regression                                    # golden-output cache-replay, no API key needed
 make record-golden                                      # regenerate golden fixtures (needs API key)
 make live-eval                                          # real-API LLM-judge quality eval (needs API key)
@@ -32,6 +32,8 @@ make live-identifier-check                              # real ROR/ISNI/ORCID ca
 make ab-eval                                            # A/B diagnostic: CDIF->DataCite export vs frozen DataCite baseline (cache-replay)
 make validate-gt                                        # structural check of tests/fixtures/do_catalog/ground_truth
 make visor                                              # run Visor from source (python -m visor.app; needs --extra visor)
+make service                                            # public web service on localhost (service/README.md)
+make test-service                                       # its test suite (stub endpoint, no key)
 make test-visor                                         # Visor test suite (visor/tests, -m "not live")
 
 uv run pytest tests/test_X.py -v                        # single test file
@@ -47,7 +49,7 @@ uv run gema process examples/sample_input01.json --config config/agents.yaml --o
 uv run gema process examples/sample_input01.json -o output.json --export datacite --export croissant
 ```
 
-No Docker, no pre-commit hooks. GitHub Actions CI exists (`.github/workflows/ci.yml` + `visor-build.yml`), gating the branch flow: any branch → PR into `dev` (`ci.yml`: ruff on `src/ tests/ scripts/ visor/`, mypy on `src/` and `visor --exclude visor/tests`, `pytest -m "not live" --cov=metadata_enricher`, `make test-visor`) → PR into `main` (same checks again, plus `visor-build.yml`'s full multi-OS build matrix). A third workflow, `release.yml`, builds Visor executables + a wheel/sdist on `v*.*.*` tags. CI never runs anything marked `live` (real LLM calls/cost) — that stays manual-only. Note the ruff/mypy scope in CI includes `visor/` (a separate subpackage, undocumented here — this file covers `metadata_enricher` only); local `make lint`/`make typecheck` do not cover `visor/`, so a clean local run does not guarantee a clean CI run if `visor/` was touched.
+No Docker, no pre-commit hooks. GitHub Actions CI exists (`.github/workflows/ci.yml` + `visor-build.yml`), gating the branch flow: any branch → PR into `dev` (`ci.yml`: ruff on `src/ tests/ scripts/ visor/ service/`, mypy on `src/`, `visor --exclude visor/tests` and `service`, `pytest -m "not live" --cov=metadata_enricher`, `make test-visor`, `make test-service`) → PR into `main` (same checks again, plus `visor-build.yml`'s full multi-OS build matrix). A third workflow, `release.yml`, builds Visor executables + a wheel/sdist on `v*.*.*` tags. CI never runs anything marked `live` (real LLM calls/cost) — that stays manual-only. Note the ruff/mypy scope in CI includes `visor/` (a separate subpackage, undocumented here — this file covers `metadata_enricher` only); local `make lint`/`make typecheck` do not cover `visor/`, so a clean local run does not guarantee a clean CI run if `visor/` was touched.
 
 **Branch discipline**: one branch per batch of related fixes/features, PR'd straight into `dev` — not off another feature branch. Only branch off an existing feature branch when there's a real code dependency (can't build/test without it), never just because it's the branch already checked out. A 2026-08-14 incident stacked 4 PRs on top of each other this way; every one showed "MERGED" on GitHub but none had actually reached `dev`, and recovering took a full session (see git history around PRs #17-#25). Land and delete branches promptly instead of letting them accumulate.
 
@@ -71,7 +73,9 @@ Input JSON -> FilesystemInputSource -> ResourceDescription
 
 `src/metadata_enricher/schemas/base.py` defines a `Schema` Protocol (9 members: `name`, `version`, `output_model`, `build_output_model`, `validate_output`, `normalize_field`, `merge_agent_results`, `get_field_order`, `get_required_fields`). `CDIFDiscoveryProfile` (`schemas/cdif/discovery/cdif_discovery.py`) is the sole registered generation target — `name = "cdif-discovery"`, output shaped as JSON-LD keyed by CURIE (`schema:name`, `schema:creator`, ...) per CODATA's CDIF Discovery profile (vendored from `doc-corediscovery`, SHA in `VENDORED_SHA.txt`). `DataCiteSchema46` (`schemas/datacite.py`, ~1000 LOC, 18 normalizer methods dispatched via a `_NORMALIZER_DISPATCH` dict built after the class body) is deregistered from `schemas/__init__.py` but still directly importable — used as the export target behind `exporters/datacite.py` and for the A/B diagnostic (`make ab-eval`) against the frozen `tests/fixtures/golden_datacite46_baseline/`. Adding a new metadata standard means implementing this Protocol and registering it in `schemas/__init__.py` — no other code changes needed. `MetadataMerger` just delegates to `Schema.merge_agent_results`.
 
-Exporters (`src/metadata_enricher/exporters/`) convert a finished CDIF `MetadataDocument` into other formats: `datacite.py` and `croissant.py` (pure crosswalks, CLI-reachable via `gema process --export datacite|croissant`) and `dataverse.py` (Dataverse native dataset JSON, with one optional LLM call for the Subject vocabulary configured by `config/dataverse_export.yaml`; library + Visor only, no CLI flag). Visor's Run tab offers CDIF, DataCite and Croissant as download formats, plus Dataverse when its export config loads.
+Exporters (`src/metadata_enricher/exporters/`) convert a finished CDIF `MetadataDocument` into other formats: `datacite.py` and `croissant.py` (pure crosswalks, CLI-reachable via `gema process --export datacite|croissant`) and `dataverse.py` (Dataverse native dataset JSON, with one optional LLM call for the Subject vocabulary configured by `config/dataverse_export.yaml`; library, Visor and the public service, no CLI flag). The download formats are listed once in `exporters/registry.py` (`EXPORT_FORMATS`), used by the CLI (formats with no LLM call), Visor and the public service (`service/`).
+
+`src/metadata_enricher/ui_shared/` holds the data Visor and the service share (strings, input fields, pipeline flags, agent detail rows, rejected-key detection); its strings also serve the public web page, so add them there, not in `visor/i18n.py`.
 
 ### Agents are pure config, not code
 

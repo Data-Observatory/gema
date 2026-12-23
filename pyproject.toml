@@ -34,6 +34,14 @@ dev = [
     "ruff>=0.5.0",
     "types-PyYAML>=6.0.0",
 ]
+service = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
+]
+infra = [
+    "aws-cdk-lib>=2.200,<3",
+    "constructs>=10.0.0,<11",
+]
 visor = [
     "nicegui>=1.4.0",
     "pywebview>=5.0",

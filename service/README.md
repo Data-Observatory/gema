@@ -1,0 +1,89 @@
+# GEMA public service
+
+A bring-your-own-key web page and streaming API over the GEMA pipeline, for one record per
+request. AGPL-3.0-only.
+
+The page follows Visor's layout (Settings, read-only Agents, Run). Its input fields, export
+formats, pipeline flags and strings are the ones Visor uses (`metadata_enricher.ui_shared`
+and `exporters/registry.py`), so what is added there appears in both.
+
+## Run locally
+
+```bash
+make install-service
+make service                      # http://127.0.0.1:8080
+```
+
+or in a container, from the repository root:
+
+```bash
+docker build -f service/Dockerfile -t gema-service .
+docker run --rm -p 127.0.0.1:8080:8080 gema-service
+```
+
+Each request brings its own OpenCode or OpenRouter key; the server holds none. The page's
+request hashing needs HTTPS or localhost.
+
+## Without a key
+
+`python -m service.tests.stub_llm 8099` answers like an OpenAI-compatible endpoint. Point the
+`base_url` of the `opencode` provider in a copy of `config/agents.yaml` at it and start the
+service with `GEMA_SERVICE_CONFIG=/path/to/copy.yaml`.
+
+## AWS dev deployment
+
+`infra/` is a CDK app (stack `GemaPublicDev`, tagged `project=gema`, `env=dev`): CloudFront, then
+one container Lambda behind a function URL with IAM auth, origin access control and response
+streaming. There is no WAF, access logging or custom domain; the only log group keeps one week.
+
+Needs Node, Docker and a bootstrapped account. The library is newer than old CDK CLIs can read,
+so run a current one through `npx`. From `service/infra`:
+
+```bash
+export AWS_PROFILE=<profile> AWS_REGION=us-west-2 BUILDX_NO_DEFAULT_ATTESTATIONS=1
+alias cdk="npx --yes aws-cdk@2.1151.0"
+cdk diff GemaPublicDev
+cdk deploy GemaPublicDev      # prints Url, FunctionUrl, LogGroup
+cdk destroy GemaPublicDev     # teardown
+```
+
+If jsii refuses its cache because `~/.cache/aws` is group-writable, also
+`export JSII_RUNTIME_PACKAGE_CACHE=disabled`. `cdk destroy` leaves the pushed images in the CDK bootstrap ECR repository. Reserved
+concurrency is 20 by default (`infra/cdk.json`), which needs an account quota of at least 120;
+pass `-c reserved_concurrency=0` to turn it off. POST requests through CloudFront need an `x-amz-content-sha256` header
+with the SHA-256 of the body (the page sends it).
+
+## API
+
+`POST /generate` takes JSON:
+
+- `resource`: any of `url`, `title`, `description`, `doi`, `publisher`, `frequency`,
+  `fetched_content`, `context_hints`, with at least one of `url`, `title`, `description`. The page
+  is fetched only when there is a `url` and no `fetched_content`. `EXCLUDED_FIELDS` in
+  `models.py` turns a field off.
+- `provider`, `model` (see `GET /options`) and `api_key`.
+- Optional `exports` (`datacite`, `croissant`, `dataverse`). The Dataverse Subject is "Other"
+  unless `classify_subject` is true, which makes one more LLM call on the caller's key.
+- Optional `orcid_client_id` with `orcid_client_secret` (both or neither).
+
+It returns server-sent events: `progress`, `heartbeat`, then `result` or `error`.
+
+`GET /options` gives what the page builds itself from: menu, fields, formats and strings.
+`GET /agents?provider=<menu name>` gives the agents and pipeline flags as they run with that
+provider.
+
+## Settings
+
+| Variable | Default | |
+|---|---|---|
+| `GEMA_SERVICE_HOST` / `GEMA_SERVICE_PORT` | `127.0.0.1` / `8080` | Listen address |
+| `GEMA_SERVICE_CONFIG` | `config/agents.yaml` | Agents and provider endpoints |
+| `GEMA_SOURCE_URL` | the GitHub repository | The page's source-code link; set it to the deployed source |
+
+A run has a 240 s deadline and the request a 270 s limit. If work outlives either, the process
+exits (run it under something that restarts it) so it cannot continue into another request.
+Locally that also drops any other request in flight.
+
+## Tests
+
+`make test-service` (stub endpoint, no key, no paid calls).

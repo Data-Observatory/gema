@@ -1,0 +1,30 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; }
+main { max-width: 46rem; margin: 0 auto; padding: 1rem; }
+[hidden] { display: none !important; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+nav { display: flex; border-bottom: 1px solid; margin-bottom: 1rem; }
+nav button { flex: 1; background: none; border: 0; border-bottom: 3px solid transparent; }
+nav button[aria-selected="true"] { border-bottom-color: #1976d2; font-weight: 600; }
+fieldset { margin: 1rem 0; }
+label { display: block; margin: 0.5rem 0; }
+label.inline { display: inline-block; margin-right: 1rem; }
+input:not([type="checkbox"], [type="radio"]), textarea, select {
+  display: block; box-sizing: border-box; width: 100%; padding: 0.4rem; font: inherit;
+}
+button { padding: 0.5rem 1.5rem; font: inherit; cursor: pointer; }
+pre { overflow: auto; max-height: 20rem; border: 1px solid; padding: 0.5rem; }
+pre.prompt { white-space: pre-wrap; }
+.card { border: 1px solid #8888; border-radius: 6px; padding: 0 1rem 1rem; margin: 1rem 0; }
+.warning { border-color: #f2c037; border-width: 2px; padding-top: 0.75rem; }
+.error { color: #c10015; }
+.note, footer { font-size: 0.9rem; }
+#downloads { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem; }
+#downloads label { margin: 0; min-width: 16rem; }
+#actions button { margin: 0.5rem 0.5rem 0 0; }
+.spinner {
+  display: inline-block; width: 1rem; height: 1rem; margin-right: 0.5rem; vertical-align: middle;
+  border: 3px solid #8884; border-top-color: #1976d2; border-radius: 50%;
+  animation: spin 1s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }

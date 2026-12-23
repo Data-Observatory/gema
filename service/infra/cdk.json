@@ -1,0 +1,5 @@
+{
+  "app": "PYTHONPATH=../.. uv run --frozen --extra infra python -m service.infra.app",
+  "output": "../../cdk.out",
+  "context": { "reserved_concurrency": 20 }
+}

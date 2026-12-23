@@ -1,7 +1,16 @@
-.PHONY: install install-visor test test-visor test-visor-live test-regression lint typecheck run build-visor clean record-golden live-eval validate-gt visor live-identifier-check ab-eval
+.PHONY: install install-visor install-service service test test-service test-visor test-visor-live test-regression lint typecheck run build-visor clean record-golden live-eval validate-gt visor live-identifier-check ab-eval
 
 install:
 	uv sync --extra dev
+
+install-service:
+	uv sync --extra dev --extra service
+
+service:
+	uv run --extra service python -m service
+
+test-service:
+	uv run --extra dev --extra service pytest service/tests -m "not live" -v
 
 install-visor:
 	uv sync --extra dev --extra visor --group visor-build
@@ -23,10 +32,10 @@ test-regression:
 	uv run pytest tests/test_regression.py -m regression -v
 
 lint:
-	uv run ruff check src/ tests/ scripts/
+	uv run ruff check src/ tests/ scripts/ service/
 
 typecheck:
-	uv run mypy src/ scripts/
+	uv run --extra dev --extra service --extra infra mypy src/ scripts/ service/
 
 run:
 	uv run gema

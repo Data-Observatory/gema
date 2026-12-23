@@ -621,7 +621,7 @@ class TestProcessCommand:
             with (
                 patch("metadata_enricher.cli.Pipeline") as mock_pipeline_cls,
                 patch(
-                    "metadata_enricher.cli.to_datacite_json",
+                    "metadata_enricher.exporters.registry.to_datacite_json",
                     side_effect=RuntimeError("boom"),
                 ),
             ):
