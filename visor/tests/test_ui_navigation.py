@@ -1787,3 +1787,39 @@ async def test_agents_tab_save_persists_provider_model_temperature_dataverse_and
     assert reloaded_dataverse_provider.value == "opencode"
     reloaded_dataverse_temp = list(user.find(marker="dataverse-export-temperature").elements)[0]
     assert reloaded_dataverse_temp.value == 1.9
+
+
+async def test_run_tab_offers_every_shared_field_and_format(
+    user: User, monkeypatch, tmp_path
+) -> None:
+    """Parity with metadata_enricher's shared lists: what is added there shows up here."""
+    from metadata_enricher.exporters.registry import EXPORT_FORMATS
+    from metadata_enricher.pipeline import PipelineResult
+    from metadata_enricher.types import MetadataDocument, ResourceDescription
+    from metadata_enricher.ui_shared.fields import INPUT_FIELDS
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    fake_result = PipelineResult(
+        resource=ResourceDescription(url="https://example.org/x"),
+        document=MetadataDocument(fields={"schema:name": "Parity"}),
+    )
+    monkeypatch.setattr("visor.pages.run_page.run_single", lambda *a, **kw: fake_result)
+
+    await user.open("/")
+    user.find(marker="tab-settings").click()
+    await user.should_see(marker="settings-save")
+    user.find(marker="settings-provider-edit-openrouter").click()
+    await user.should_see(marker="settings-input-OPENROUTER_API_KEY")
+    user.find(marker="settings-input-OPENROUTER_API_KEY").type("fake-key-for-render-test")
+    user.find(marker="settings-save").click()
+
+    await user.should_see(marker="run-input-url")
+    for spec in INPUT_FIELDS:
+        await user.should_see(marker=f"run-input-{spec.name}")
+    user.find(marker="run-input-url").type("https://example.org/x")
+    user.find(marker="run-submit").click()
+
+    await user.should_see(marker="result-download-format")
+    format_select = list(user.find(marker="result-download-format").elements)[0]
+    # The repo config ships a Dataverse export config, so every format is available.
+    assert list(format_select.options) == [f.id for f in EXPORT_FORMATS]
