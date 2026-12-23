@@ -1,4 +1,4 @@
-"""CDK entry point. Context: ``stage`` (default ``Dev``), ``reserved_concurrency`` (off)."""
+"""CDK entry point. Context: ``stage`` (default ``Dev``), ``reserved_concurrency`` (0 is off)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ def main() -> None:
     GemaPublicStack(
         app,
         f"GemaPublic{stage}",
-        reserved_concurrency=None if reserved is None else int(reserved),
+        reserved_concurrency=int(reserved or 0) or None,
         tags={"project": "gema", "env": stage.lower()},
     )
     app.synth()

@@ -40,7 +40,7 @@ Needs Node, Docker and a bootstrapped account. The library is newer than old CDK
 so run a current one through `npx`. From `service/infra`:
 
 ```bash
-export AWS_PROFILE=<profile> AWS_REGION=us-east-1 BUILDX_NO_DEFAULT_ATTESTATIONS=1
+export AWS_PROFILE=<profile> AWS_REGION=us-west-2 BUILDX_NO_DEFAULT_ATTESTATIONS=1
 alias cdk="npx --yes aws-cdk@2.1151.0"
 cdk diff GemaPublicDev
 cdk deploy GemaPublicDev      # prints Url, FunctionUrl, LogGroup
@@ -49,8 +49,8 @@ cdk destroy GemaPublicDev     # teardown
 
 If jsii refuses its cache because `~/.cache/aws` is group-writable, also
 `export JSII_RUNTIME_PACKAGE_CACHE=disabled`. `cdk destroy` leaves the pushed images in the CDK bootstrap ECR repository. Reserved
-concurrency is off by default; set it with `-c reserved_concurrency=20` if the account's
-Lambda quota allows. POST requests through CloudFront need an `x-amz-content-sha256` header
+concurrency is 20 by default (`infra/cdk.json`), which needs an account quota of at least 120;
+pass `-c reserved_concurrency=0` to turn it off. POST requests through CloudFront need an `x-amz-content-sha256` header
 with the SHA-256 of the body (the page sends it).
 
 ## API
