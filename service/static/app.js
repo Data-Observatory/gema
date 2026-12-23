@@ -135,7 +135,7 @@ function changeKey() {
   lists.delete(provider);
   clearText($("models-status"));
   showModels();
-  if ($("api_key").value.trim()) loadModels();
+  // The key is sent only on request: it may have been pasted before choosing its provider.
 }
 
 // Model ids come from the provider: they only ever become text, never markup.

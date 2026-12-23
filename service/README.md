@@ -28,8 +28,8 @@ needs HTTPS or localhost.
 
 The page offers every preset of `config/providers.yaml` with a hosted HTTPS `base_url` (plus
 `openai`), so a provider added there for Visor appears here too. Its `service:` block sets labels,
-the `verified` mark (a real run has succeeded) and prefilled models. The model list is fetched
-from the provider with the caller's key; an id can also be typed. Per-model request settings are
+the `verified` mark (a real run has succeeded) and prefilled models. "Load models"
+fetches the list from the provider with the caller's key; an id can also be typed. Per-model request settings are
 in `metadata_enricher/llm/quirks.py`. Anthropic is left out: its OpenAI-compatible endpoint
 refuses the temperature, and on some models the forced tool choice, that structured output sends.
 
