@@ -11,8 +11,11 @@ from metadata_enricher.llm.quirks import request_extra_body, request_temperature
     ("provider", "model", "expected"),
     [
         ("opencode", "deepseek-v4.1-flash", {"thinking": {"type": "disabled"}}),
+        ("opencode", "deepseek-v4.1-flash-fast", {"thinking": {"type": "disabled"}}),
+        ("opencode", "deepseek-v5-flash-20270115", {"thinking": {"type": "disabled"}}),
         ("deepseek", "deepseek-flash", {"thinking": {"type": "disabled"}}),
         ("openrouter", "deepseek/deepseek-v4.1-flash", {"reasoning": {"enabled": False}}),
+        ("openrouter", "deepseek/deepseek-v4.1-flash-1017:batch", {"reasoning": {"enabled": False}}),
         ("together", "deepseek-ai/DeepSeek-V4", {"reasoning": {"enabled": False}}),
         ("siliconflow", "Qwen/Qwen3-8B", {"enable_thinking": False}),
         ("deepinfra", "deepseek-ai/DeepSeek-V4-Flash", {"reasoning_effort": "none"}),
@@ -34,9 +37,11 @@ def test_extra_body(provider: str, model: str, expected: dict[str, object] | Non
     ("provider", "model", "expected"),
     [
         ("openai", "gpt-5-mini", 1.0),
+        ("openai", "gpt-6.2-astra", 1.0),
         ("openai", "o3", 1.0),
         ("openai", "gpt-5-chat-latest", 0.0),
         ("openai", "gpt-4.1", 0.0),
+        ("openai", "gpt-4o", 0.0),
         ("openrouter", "o3", 0.0),
     ],
 )

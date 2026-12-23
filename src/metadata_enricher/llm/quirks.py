@@ -47,8 +47,8 @@ _RULES: tuple[tuple[tuple[str, ...], str, dict[str, Any]], ...] = (
     # Later Kimi models reject the field.
     (("moonshot",), r"kimi-k2\.[56](?!\d|-code)", THINKING_DISABLED),
 )
-# OpenAI's reasoning models accept only the default temperature.
-_OPENAI_FIXED_TEMPERATURE = r"^(o\d|gpt-5)(?!.*chat)"
+# OpenAI's reasoning models (GPT-5 and later) accept only the default temperature.
+_OPENAI_FIXED_TEMPERATURE = r"^(o\d|gpt-([5-9]|\d\d))(?!.*chat)"
 
 
 def request_extra_body(provider: str, model: str) -> dict[str, Any] | None:
