@@ -60,7 +60,7 @@ def fetch_provider_models(
     netrc from the environment, a bounded size and total time, and only
     well-formed ids. Raises ``ModelListingError`` or ``httpx.HTTPError``.
     """
-    url = (provider.base_url or DEFAULT_BASE_URL).rstrip("/") + "/models"
+    url = (provider.effective_base_url() or DEFAULT_BASE_URL).rstrip("/") + "/models"
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     if not isolated:
         response = httpx.get(url, headers=headers, timeout=timeout)

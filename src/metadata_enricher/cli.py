@@ -142,7 +142,7 @@ def list_providers(
     typer.echo(f"Providers in {config_path}:")
     for p in pipeline_config.providers:
         default = " (default)" if p.name == pipeline_config.default_provider else ""
-        typer.echo(f"  - {p.name}: {p.base_url}{default}")
+        typer.echo(f"  - {p.name}: {p.effective_base_url()}{default}")
 
 
 @app.command(name="list-known-providers")
@@ -180,7 +180,7 @@ def list_known_providers(
         return
     typer.echo(f"Known providers ({pool_path}, autofill presets — not runtime config):")
     for p in providers:
-        typer.echo(f"  - {p.name}: {p.base_url} (api_key_env={p.api_key_env})")
+        typer.echo(f"  - {p.name}: {p.effective_base_url()} (api_key_env={p.api_key_env})")
 
 
 @app.command()

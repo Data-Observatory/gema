@@ -37,11 +37,15 @@ class ServiceProvider:
 
 def _is_public(provider: ProviderConfig, allow_loopback: bool) -> bool:
     """Whether a caller's key may be sent there: a hosted HTTPS endpoint by name."""
-    if provider.base_url is None:
+    base_url = provider.effective_base_url()
+    if base_url is None:
         # The library's default is OpenAI, which is only right for "openai" itself.
         return provider.name == "openai"
-    url = urlsplit(provider.base_url)
+    url = urlsplit(base_url)
     host = url.hostname or ""
+    # Anthropic's compatible endpoint does not work with this library's requests.
+    if provider.name == "anthropic" or host == "api.anthropic.com":
+        return False
     if allow_loopback and url.scheme == "http" and host == "127.0.0.1":
         return True
     if url.scheme != "https" or url.username or "." not in host:

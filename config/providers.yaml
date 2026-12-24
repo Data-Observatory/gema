@@ -46,9 +46,11 @@ providers:
     base_url: null
     default: false
 
+  # https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk
+  # Not offered by the public service (service/providers.py).
   - name: anthropic
     api_key_env: ANTHROPIC_API_KEY
-    base_url: null
+    base_url: https://api.anthropic.com/v1/
     default: false
 
   - name: openrouter

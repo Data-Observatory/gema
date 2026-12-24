@@ -159,7 +159,7 @@ def create_llm_client(
     config = LLMConfig(
         model=model,
         api_key=SecretStr(resolved_api_key),
-        base_url=provider.base_url,
+        base_url=provider.effective_base_url(),
         temperature=temperature,
         seed=resolved_seed,
         max_tokens=max_tokens,

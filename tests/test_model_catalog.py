@@ -52,11 +52,27 @@ class TestFetchProviderModels:
             return _FakeResponse({"data": []})
 
         monkeypatch.setattr(httpx, "get", fake_get)
-        provider = ProviderConfig(name="anthropic", base_url=None, api_key_env="ANTHROPIC_API_KEY")
+        provider = ProviderConfig(name="openai", base_url=None, api_key_env="OPENAI_API_KEY")
 
         fetch_provider_models(provider, "sk-test")
 
         assert captured["url"] == "https://api.openai.com/v1/models"
+
+    def test_anthropic_without_base_url_is_listed_at_anthropic(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured = {}
+
+        def fake_get(url: str, headers: dict, timeout: float) -> _FakeResponse:
+            captured["url"] = url
+            return _FakeResponse({"data": []})
+
+        monkeypatch.setattr(httpx, "get", fake_get)
+        provider = ProviderConfig(name="anthropic", base_url=None, api_key_env="ANTHROPIC_API_KEY")
+
+        fetch_provider_models(provider, "sk-test")
+
+        assert captured["url"] == "https://api.anthropic.com/v1/models"
 
     def test_no_auth_header_when_no_api_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured = {}

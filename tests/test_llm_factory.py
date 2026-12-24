@@ -83,6 +83,20 @@ class TestFactory:
         called_config = mock_instructor.call_args.kwargs["config"]
         assert called_config.session_header == "x-opencode-session"
 
+    def test_anthropic_without_base_url_is_sent_to_anthropic(
+        self, monkeypatch: pytest.MonkeyPatch, mock_instructor: MagicMock
+    ) -> None:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-123")
+        create_llm_client(
+            provider=make_provider(
+                name="anthropic", base_url=None, api_key_env="ANTHROPIC_API_KEY"
+            ),
+            model="claude-test",
+            use_cache=False,
+        )
+        called_config = mock_instructor.call_args.kwargs["config"]
+        assert called_config.base_url == "https://api.anthropic.com/v1/"
+
     def test_factory_raises_on_missing_key(self) -> None:
         """Raises ValueError when the API key env var is not set."""
         with pytest.raises(ValueError, match="TEST_API_KEY"):

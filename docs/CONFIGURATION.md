@@ -161,7 +161,7 @@ Each entry in the `providers` list supports:
 |-------|------|----------|---------|-------------|
 | `name` | `str` | yes | — | Unique provider name (referenced by agents) |
 | `api_key_env` | `str` | yes | — | Environment variable name holding the API key |
-| `base_url` | `str` | no | `null` | API base URL (e.g. `https://opencode.ai/zen/go/v1`). `null` uses the OpenAI SDK default |
+| `base_url` | `str` | no | `null` | API base URL (e.g. `https://opencode.ai/zen/go/v1`). `null` uses the OpenAI SDK default, except for an Anthropic entry (name `anthropic` or `ANTHROPIC_API_KEY`), which goes to `https://api.anthropic.com/v1/`. A real Anthropic run is unverified |
 | `default` | `bool` | no | `false` | Fallback marker used by some scripts (`record_golden.py`, `run_live_eval.py`, `validate_real_output.py`) when `default_provider` is unset |
 | `seed` | `int` | no | `null` | Sent as `seed` in the request body, and part of the cache key |
 | `max_workers` | `int` (≥1) | no | `null` | Per-provider concurrency override (see top-level `max_workers`) |

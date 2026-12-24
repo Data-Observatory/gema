@@ -420,6 +420,25 @@ def test_offered_providers_are_hosted_https() -> None:
 
 
 @pytest.mark.parametrize(
+    ("name", "env", "url"),
+    [
+        ("anthropic", "ANTHROPIC_API_KEY", None),
+        ("anthropic", "ANTHROPIC_API_KEY", "https://api.anthropic.com/v1/"),
+        ("claude", "ANTHROPIC_API_KEY", None),
+        ("claude", "B", "https://api.anthropic.com/v1/"),
+    ],
+)
+def test_anthropic_is_not_offered(name: str, env: str, url: str | None, tmp_path: Path) -> None:
+    entries = [
+        {"name": "ok", "api_key_env": "A", "base_url": "https://api.example.com/v1"},
+        {"name": name, "api_key_env": env, "base_url": url},
+    ]
+    path = tmp_path / "p.yaml"
+    path.write_text(yaml.safe_dump({"providers": entries}), encoding="utf-8")
+    assert list(load_providers(path)) == ["ok"]
+
+
+@pytest.mark.parametrize(
     "url",
     [
         "http://api.example.com/v1",

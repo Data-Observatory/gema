@@ -3,7 +3,10 @@
 ProviderConfig, AgentConfig, PipelineConfig — pure Pydantic data models.
 """
 
+from pathlib import Path
+
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from metadata_enricher.config.models import (
@@ -1120,3 +1123,43 @@ class TestAgentReasoningEffortWarning:
                 providers=[ProviderConfig(name="p1", api_key_env="K")],
             )
         assert len(caplog.records) == 0
+
+
+class TestEffectiveBaseUrl:
+    """An Anthropic key must never fall back to OpenAI's default URL."""
+
+    @pytest.mark.parametrize(
+        ("name", "env", "base_url"),
+        [
+            ("anthropic", "ANTHROPIC_API_KEY", None),
+            ("anthropic", "ANTHROPIC_API_KEY", ""),
+            ("anthropic", "MY_KEY", None),
+            ("claude", "ANTHROPIC_API_KEY", None),
+        ],
+    )
+    def test_anthropic_without_base_url(self, name: str, env: str, base_url: str | None) -> None:
+        provider = ProviderConfig(name=name, api_key_env=env, base_url=base_url)
+        assert provider.effective_base_url() == "https://api.anthropic.com/v1/"
+
+    def test_base_url_cleared_after_construction(self) -> None:
+        provider = ProviderConfig(
+            name="anthropic", api_key_env="ANTHROPIC_API_KEY", base_url="https://proxy.example/v1"
+        )
+        provider.base_url = None
+        assert provider.effective_base_url() == "https://api.anthropic.com/v1/"
+
+    def test_explicit_base_url_is_kept(self) -> None:
+        provider = ProviderConfig(
+            name="anthropic", api_key_env="ANTHROPIC_API_KEY", base_url="https://proxy.example/v1"
+        )
+        assert provider.effective_base_url() == "https://proxy.example/v1"
+
+    def test_other_providers_keep_the_openai_default(self) -> None:
+        provider = ProviderConfig(name="openai", api_key_env="OPENAI_API_KEY")
+        assert provider.effective_base_url() is None
+
+    @pytest.mark.parametrize("path", ["config/providers.yaml", "config/agents.yaml"])
+    def test_shipped_entries_name_anthropic_url(self, path: str) -> None:
+        data = yaml.safe_load((Path(__file__).parent.parent / path).read_text(encoding="utf-8"))
+        entry = next(p for p in data["providers"] if p["name"] == "anthropic")
+        assert entry["base_url"] == "https://api.anthropic.com/v1/"
