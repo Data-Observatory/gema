@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from aws_cdk import CfnOutput, Duration, IgnoreMode, RemovalPolicy, Stack
+from aws_cdk import aws_certificatemanager as acm
 from aws_cdk import aws_cloudfront as cloudfront
 from aws_cdk import aws_cloudfront_origins as origins
 from aws_cdk import aws_ecr_assets as ecr_assets
@@ -33,9 +34,13 @@ class GemaPublicStack(Stack):
         construct_id: str,
         *,
         reserved_concurrency: int | None = None,
+        domain_name: str | None = None,
+        certificate_arn: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
+        if bool(domain_name) != bool(certificate_arn):
+            raise ValueError("set both domain_name and certificate_arn, or neither")
 
         log_group = logs.LogGroup(
             self,
@@ -71,6 +76,17 @@ class GemaPublicStack(Stack):
             "Distribution",
             comment=f"GEMA public service ({construct_id})",
             price_class=cloudfront.PriceClass.PRICE_CLASS_100,
+            # The certificate is requested outside this stack: CloudFront needs it in
+            # us-east-1, and the DNS zone that validates it is in another account.
+            domain_names=[domain_name] if domain_name else None,
+            certificate=(
+                acm.Certificate.from_certificate_arn(self, "Certificate", certificate_arn)
+                if certificate_arn
+                else None
+            ),
+            minimum_protocol_version=(
+                cloudfront.SecurityPolicyProtocol.TLS_V1_2_2021 if domain_name else None
+            ),
             default_behavior=cloudfront.BehaviorOptions(
                 origin=origins.FunctionUrlOrigin.with_origin_access_control(
                     url,
@@ -86,5 +102,10 @@ class GemaPublicStack(Stack):
             ),
         )
         CfnOutput(self, "Url", value=f"https://{distribution.distribution_domain_name}")
+        if domain_name:
+            CfnOutput(self, "SiteUrl", value=f"https://{domain_name}")
+            CfnOutput(
+                self, "DistributionDomainName", value=distribution.distribution_domain_name
+            )
         CfnOutput(self, "FunctionUrl", value=url.url)
         CfnOutput(self, "LogGroup", value=log_group.log_group_name)

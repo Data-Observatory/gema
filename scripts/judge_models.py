@@ -120,7 +120,7 @@ def run_judging(
             try:
                 geval_score, geval_reason = eval_common.score_overall_deepeval(
                     actual_json=actual_json, expected_json=expected_json, resource_json=resource_json,
-                    judge_model=judge_model, api_key=judge_api_key, base_url=judge_provider.base_url,
+                    judge_model=judge_model, api_key=judge_api_key, base_url=judge_provider.effective_base_url(),
                 )
             except Exception as exc:
                 geval_error = str(exc)

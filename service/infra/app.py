@@ -1,4 +1,8 @@
-"""CDK entry point. Context: ``stage`` (default ``Dev``), ``reserved_concurrency`` (0 is off)."""
+"""CDK entry point.
+
+Context: ``stage`` (default ``Dev``), ``reserved_concurrency`` (0 is off), and for a custom
+domain ``domain_name`` with ``certificate_arn`` (an issued ACM certificate in us-east-1).
+"""
 
 from __future__ import annotations
 
@@ -15,6 +19,8 @@ def main() -> None:
         app,
         f"GemaPublic{stage}",
         reserved_concurrency=int(reserved or 0) or None,
+        domain_name=app.node.try_get_context("domain_name") or None,
+        certificate_arn=app.node.try_get_context("certificate_arn") or None,
         tags={"project": "gema", "env": stage.lower()},
     )
     app.synth()

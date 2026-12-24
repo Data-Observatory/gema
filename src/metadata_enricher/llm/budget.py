@@ -160,7 +160,8 @@ def safety_client_kwargs(
     """Extra ``OpenAI()`` arguments for a budgeted and/or environment-isolated client.
 
     Under a budget SDK retries are off, so it is spent only by the retry layers GEMA
-    controls. Isolated, the base URL is pinned and proxy variables are ignored; the
+    controls. Isolated, the base URL is pinned, proxy variables are ignored and redirects are not
+    followed; the
     caller must still call ``drop_env_identity`` on the built client.
     """
     kwargs: dict[str, Any] = {}
@@ -172,7 +173,9 @@ def safety_client_kwargs(
         kwargs["base_url"] = base_url or _OPENAI_BASE_URL
     if budget is not None or isolate_env:
         kwargs["http_client"] = DefaultHttpxClient(
-            event_hooks={"request": hooks}, trust_env=not isolate_env
+            event_hooks={"request": hooks},
+            trust_env=not isolate_env,
+            follow_redirects=not isolate_env,
         )
     return kwargs
 

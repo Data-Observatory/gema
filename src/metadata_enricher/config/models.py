@@ -14,6 +14,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 logger = logging.getLogger(__name__)
 
+# Anthropic's OpenAI-compatible endpoint:
+# https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk
+ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1/"
+
 # Which wire format a provider/model speaks. "chat_completions" is the
 # universal OpenAI-compatible baseline every provider in this repo supports
 # today; "responses" opts a specific model into OpenAI's newer Responses API
@@ -89,6 +93,19 @@ class ProviderConfig(BaseModel):
     session_header: str | None = None
     api_style: ApiStyle = DEFAULT_API_STYLE
     reasoning_effort: ReasoningEffort | None = None
+
+    def effective_base_url(self) -> str | None:
+        """The URL to send this provider's requests and key to; None means OpenAI.
+
+        An Anthropic entry saved without a base_url must not reach OpenAI's
+        default with an Anthropic key. Resolved on use rather than in a
+        validator, because Visor assigns base_url after construction.
+        """
+        if not self.base_url and (
+            self.name == "anthropic" or self.api_key_env == "ANTHROPIC_API_KEY"
+        ):
+            return ANTHROPIC_BASE_URL
+        return self.base_url
 
     def effective_api_style(self, model: str) -> ApiStyle:
         """Resolve wire format with 2-level cascading precedence: this

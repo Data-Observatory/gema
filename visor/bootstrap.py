@@ -45,6 +45,7 @@ import yaml
 from metadata_enricher.config.loader import find_config, load_config
 from metadata_enricher.config.models import DataverseExportConfig, PipelineConfig, ProviderConfig
 from metadata_enricher.exporters.dataverse import load_dataverse_export_config
+from metadata_enricher.llm.quirks import REASONING_DISABLED, THINKING_DISABLED
 from metadata_enricher.schemas import get_registry
 from metadata_enricher.schemas.base import Schema
 
@@ -73,8 +74,8 @@ _EXTERNAL_USER_MODEL = "deepseek/deepseek-v4.1-flash"
 # OpenRouter's own normalized reasoning-disable param -- different shape
 # than DeepSeek's native `thinking: {type: disabled}` passthrough
 # config/agents.yaml uses for opencode (see that file's own comment).
-_EXTERNAL_USER_EXTRA_BODY = {"reasoning": {"enabled": False}}
-_TESTING_EXTRA_BODY = {"thinking": {"type": "disabled"}}
+_EXTERNAL_USER_EXTRA_BODY = REASONING_DISABLED
+_TESTING_EXTRA_BODY = THINKING_DISABLED
 
 
 def apply_external_user_provider_overrides(config_yaml: str) -> str:

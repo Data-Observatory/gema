@@ -8,7 +8,7 @@ lives on AgentConfig.model (a free-text string passed straight through to
 the LLM client — see llm/factory.py) and is a combobox (ui.select with
 with_input=True): no options until "Refresh models" is clicked, which
 fetches the real list from that provider's own `/models` endpoint (see
-model_catalog.py) using whatever key is saved in Settings for it — never
+ui_shared/model_catalog.py) using whatever key is saved in Settings for it — never
 a hardcoded/curated list, since that would go stale and wrongly imply
 only listed models work. Typing any other model id is always accepted
 regardless of whether a refresh has happened. Whichever provider each
@@ -75,11 +75,11 @@ from metadata_enricher.config.models import (
     ReasoningEffort,
     find_model_override_elsewhere,
 )
-from metadata_enricher.llm.responses_client import UNSUPPORTED_EXTRA_BODY_KEYS_ON_RESPONSES
+from metadata_enricher.llm.quirks import strip_unsupported_on_responses
+from metadata_enricher.ui_shared.model_catalog import fetch_provider_models
 from metadata_enricher.ui_shared.agents import BEHAVIOR_FLAGS, advanced_rows
 from visor.bootstrap import reconcile_provider_extra_body
 from visor.i18n import t
-from visor.model_catalog import fetch_provider_models
 from visor.session_settings import load_session_settings, save_session_settings
 from visor.settings import VisorSettings
 
@@ -225,37 +225,10 @@ def _warn_model_override_mismatches(
         )
 
 
-def _sanitize_extra_body_for_responses_api(
-    agent_extra_body: dict[str, Any] | None,
-    provider: ProviderConfig | None,
-    model: str | None,
-) -> dict[str, Any] | None:
-    """Strip any extra_body key that ResponsesLLMClient would silently drop
-    (and warn about, forever, on every call) for this agent's resolved
-    api_style -- e.g. a stale ``{"thinking": {...}}`` left over from
-    switching an agent's model away from deepseek-v4-flash onto a
-    Responses-API model like muse-spark-1.3-contributor. Driven off the
-    same UNSUPPORTED_EXTRA_BODY_KEYS_ON_RESPONSES list the client itself
-    uses, keyed by resolved api_style rather than any specific model name,
-    so this stays correct for any future Responses-API model, not just
-    muse-spark. A no-op when there's nothing to strip, the agent isn't on
-    the Responses API, or extra_body already has none of those keys."""
-    if not agent_extra_body or provider is None or not model:
-        return agent_extra_body
-    if provider.effective_api_style(model) != "responses":
-        return agent_extra_body
-    cleaned = {
-        key: value
-        for key, value in agent_extra_body.items()
-        if key not in UNSUPPORTED_EXTRA_BODY_KEYS_ON_RESPONSES
-    }
-    return cleaned or None
-
-
 def sanitize_all_agents_extra_body(
     pipeline_config: PipelineConfig, dataverse_export_config: DataverseExportConfig | None
 ) -> None:
-    """Runs _sanitize_extra_body_for_responses_api() over every agent (and
+    """Runs strip_unsupported_on_responses() over every agent (and
     the Dataverse classifier, if configured) -- called right before every
     _persist_overrides() in this module, so it catches a stale extra_body
     regardless of which control changed the (provider, model) pair: the
@@ -281,7 +254,7 @@ def sanitize_all_agents_extra_body(
         agents_and_dataverse.append(dataverse_export_config.agent)
     for agent in agents_and_dataverse:
         provider = next((p for p in pipeline_config.providers if p.name == agent.provider), None)
-        agent.extra_body = _sanitize_extra_body_for_responses_api(
+        agent.extra_body = strip_unsupported_on_responses(
             agent.extra_body, provider, agent.model
         )
 

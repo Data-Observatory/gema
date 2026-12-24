@@ -16,14 +16,15 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 from metadata_enricher.exporters.registry import EXPORT_FORMATS
+from metadata_enricher.llm.quirks import request_extra_body
 from metadata_enricher.ui_shared.agents import BEHAVIOR_FLAGS
 from metadata_enricher.ui_shared.fields import INPUT_FIELDS
 from metadata_enricher.ui_shared.translations import TRANSLATIONS
 
 from service import runner
 from service.app import MAX_BODY_BYTES, create_app
-from service.menu import MENU
 from service.models import EXCLUDED_FIELDS
+from service.providers import load_providers
 from service.runner import Limits
 from service.tests.stub_llm import StubServer
 
@@ -47,10 +48,24 @@ def config_path(tmp_path: Path, stub: StubServer) -> Path:
     data = yaml.safe_load((REPO / "config" / "agents.yaml").read_text(encoding="utf-8"))
     data["enable_identifier_enrichment"] = False
     data["validate_pids_live"] = False
-    for provider in data["providers"]:
-        provider["base_url"] = f"http://127.0.0.1:{stub.server_address[1]}/v1"
     path = tmp_path / "agents.yaml"
     path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    return path
+
+
+@pytest.fixture(autouse=True)
+def providers_file(
+    tmp_path: Path, stub: StubServer, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """The production providers, all pointed at the stub."""
+    data = yaml.safe_load((REPO / "config" / "providers.yaml").read_text(encoding="utf-8"))
+    for provider in data["providers"]:
+        if provider["name"] != "anthropic":
+            provider["base_url"] = f"http://127.0.0.1:{stub.server_address[1]}/v1"
+    path = tmp_path / "providers.yaml"
+    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    monkeypatch.setenv("GEMA_SERVICE_PROVIDERS", str(path))
+    monkeypatch.setenv("GEMA_SERVICE_ALLOW_LOOPBACK", "1")
     return path
 
 
@@ -159,7 +174,12 @@ def test_secrets_never_leak(
         payload(resource={"doi": "10.1/x"}),
         payload(resource={"url": "  "}),
         payload(provider="anthropic"),
-        payload(model="gpt-5"),
+        payload(provider="ollama"),
+        payload(model="bad model"),
+        payload(model="x" * 201),
+        payload(model=""),
+        payload(model=CANARY),
+        payload(base_url="http://169.254.169.254/"),
         payload(api_key=f"{CANARY} with spaces"),
         payload(api_key=""),
         payload(resource={"url": "file:///etc/passwd"}),
@@ -246,10 +266,31 @@ def test_page_and_options(config_path: Path) -> None:
     page = client.get("/")
     assert "Source code" in page.text and "AGPL-3.0" in page.text
     assert "default-src 'none'" in page.headers["content-security-policy"]
-    menu = client.get("/options").json()["menu"]
-    assert [m["provider"] for m in menu] == ["opencode", "openrouter"]
+    providers = client.get("/options").json()["providers"]
+    assert [p["id"] for p in providers[:2]] == ["opencode", "openrouter"]
+    assert [p["id"] for p in providers if p["verified"]] == ["opencode"]
+    assert providers[0]["default_model"] == "deepseek-v4.1-flash"
     assert client.get("/app.js").status_code == client.get("/style.css").status_code == 200
+    linked = re.findall(r'(?:src|href)="(/[^"]+)"', page.text)
+    linked += re.findall(r'url\("(/[^"]+)"\)', client.get("/style.css").text)
+    assert {"/logo-do.svg", "/favicon.svg", "/inter-latin-variable.woff2"} <= set(linked)
+    assert all(client.get(path).status_code == 200 for path in linked)
     assert client.get("/healthz").status_code == 200
+
+
+def test_about_is_the_landing_tab(config_path: Path) -> None:
+    client = TestClient(create_app(config_path))
+    page = client.get("/").text
+    assert re.findall(r'id="tab-(\w+)"[^>]*?aria-selected="true"', page) == ["about"]
+    assert re.findall(r'<section id="panel-(\w+)"[^>]*(?<! hidden)>', page) == ["about"]
+    links = re.findall(r"<a [^>]*issues/new[^>]*>", page)
+    assert len(links) == 2
+    for link in links:
+        assert 'target="_blank"' in link and 'rel="noopener noreferrer"' in link
+    # Everything with code is for advanced users: collapsed until asked for.
+    advanced = re.search(r'<details class="advanced">.*?</details>', page, re.DOTALL)
+    assert advanced is not None
+    assert page.count("<pre tabindex") == advanced[0].count("<pre tabindex") == 2
 
 
 def result_of(response_text: str) -> dict[str, Any]:
@@ -357,15 +398,145 @@ def test_failing_subject_call_keeps_the_result(
     assert CANARY not in response.text + caplog.text
 
 
-def test_menu_follows_the_configured_models() -> None:
-    """The menu repeats the model and extra_body of config/: bump them together."""
+def test_quirks_follow_the_configured_models() -> None:
+    """The shared rule must give what config/ pins for its own provider and model."""
     agents = yaml.safe_load((REPO / "config" / "agents.yaml").read_text(encoding="utf-8"))
     export = yaml.safe_load(
         (REPO / "config" / "dataverse_export.yaml").read_text(encoding="utf-8")
     )
+    offered = load_providers(REPO / "config" / "providers.yaml")
     for agent in [*agents["agents"], export["agent"]]:
-        entry = MENU[agent["provider"]]
-        assert (agent["model"], agent["extra_body"]) == (entry.model, entry.extra_body)
+        assert offered[agent["provider"]].default_model == agent["model"]
+        assert request_extra_body(agent["provider"], agent["model"]) == agent["extra_body"]
+
+
+def test_offered_providers_are_hosted_https() -> None:
+    offered = load_providers(REPO / "config" / "providers.yaml")
+    assert len(offered) > 40
+    assert "anthropic" not in offered
+    for name, entry in offered.items():
+        url = entry.config.base_url
+        assert (url is None and name == "openai") or str(url).startswith("https://")
+
+
+@pytest.mark.parametrize(
+    ("name", "env", "url"),
+    [
+        ("anthropic", "ANTHROPIC_API_KEY", None),
+        ("anthropic", "ANTHROPIC_API_KEY", "https://api.anthropic.com/v1/"),
+        ("claude", "ANTHROPIC_API_KEY", None),
+        ("claude", "B", "https://api.anthropic.com/v1/"),
+    ],
+)
+def test_anthropic_is_not_offered(name: str, env: str, url: str | None, tmp_path: Path) -> None:
+    entries = [
+        {"name": "ok", "api_key_env": "A", "base_url": "https://api.example.com/v1"},
+        {"name": name, "api_key_env": env, "base_url": url},
+    ]
+    path = tmp_path / "p.yaml"
+    path.write_text(yaml.safe_dump({"providers": entries}), encoding="utf-8")
+    assert list(load_providers(path)) == ["ok"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://api.example.com/v1",
+        "http://127.0.0.1:11434/v1",
+        "https://localhost/v1",
+        "https://10.0.0.1/v1",
+        "https://[::1]/v1",
+        "https://box.local/v1",
+        "https://user@api.example.com/v1",
+    ],
+)
+def test_private_endpoints_are_not_offered(url: str, tmp_path: Path) -> None:
+    entries = [
+        {"name": "ok", "api_key_env": "A", "base_url": "https://api.example.com/v1"},
+        {"name": "private", "api_key_env": "B", "base_url": url},
+    ]
+    path = tmp_path / "p.yaml"
+    path.write_text(yaml.safe_dump({"providers": entries}), encoding="utf-8")
+    assert list(load_providers(path)) == ["ok"]
+
+
+def sent(client: TestClient, path: str, **body: Any) -> Any:
+    return client.post(path, json=body)
+
+
+def test_model_listing(config_path: Path, stub: StubServer) -> None:
+    client = TestClient(create_app(config_path))
+    stub.models = ["b-model", "a-model", "bad id", CANARY, f"x/{CANARY}"]
+    response = sent(client, "/models", provider="groq", api_key=CANARY)
+    assert response.json() == {"models": ["a-model", "b-model"]}
+    assert stub.listings[0]["authorization"] == f"Bearer {CANARY}"
+    assert "openai-organization" not in stub.listings[0]
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(401, "auth_failed"), (404, "listing_failed"), (307, "listing_failed"), (200, "")],
+)
+def test_model_listing_never_leaks(
+    status: int,
+    code: str,
+    config_path: Path,
+    stub: StubServer,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """A provider echoing the key, in its error body or in its list."""
+    monkeypatch.setenv("GEMA_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    caplog.set_level(logging.DEBUG)
+    stub.failure = (status, json.dumps({"data": [{"id": CANARY}], "error": f"key {CANARY}"}))
+    before = dict(os.environ)
+    client = TestClient(create_app(config_path))
+    response = sent(client, "/models", provider="opencode", api_key=CANARY)
+    assert response.json().get("code", "") == code
+    out, err = capfd.readouterr()
+    written = [p.read_bytes().decode(errors="replace") for p in tmp_path.rglob("*") if p.is_file()]
+    seen = [response.text, str(response.headers), caplog.text, out, err, *written]
+    assert not [s for s in [*seen, str(dict(os.environ))] if CANARY in s]
+    assert dict(os.environ) == before
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"provider": CANARY, "api_key": CANARY},
+        {"provider": "anthropic", "api_key": CANARY},
+        {"provider": "groq", "api_key": ""},
+        {"provider": "groq", "api_key": CANARY, "base_url": "https://evil.example"},
+    ],
+)
+def test_invalid_listing_requests(
+    body: dict[str, Any], config_path: Path, stub: StubServer
+) -> None:
+    response = TestClient(create_app(config_path)).post("/models", json=body)
+    assert response.status_code == 422 and CANARY not in response.text
+    assert not stub.listings
+
+
+def test_any_offered_provider_and_model(config_path: Path, stub: StubServer) -> None:
+    client = TestClient(create_app(config_path))
+    changes = {"provider": "deepinfra", "model": "deepseek-ai/DeepSeek-V4.2-Flash"}
+    result_of(client.post("/generate", json=payload(**changes)).text)
+    headers, body = stub.requests[0]
+    assert body["model"] == changes["model"]
+    assert body["reasoning_effort"] == "none"
+    assert "x-opencode-session" not in headers
+
+
+def test_llm_call_follows_no_redirect(config_path: Path, stub: StubServer) -> None:
+    stub.failure = (307, "{}")
+    stub.location = "/elsewhere"
+    client = TestClient(create_app(config_path, exit_process=lambda: None))
+    assert events(client.post("/generate", json=payload()).text)[-1][0] == "error"
+    assert stub.paths and "/elsewhere" not in stub.paths
 
 
 def test_parity_with_the_shared_lists(config_path: Path) -> None:
@@ -379,7 +550,8 @@ def test_parity_with_the_shared_lists(config_path: Path) -> None:
         assert set(table) <= set(options["strings"][language])
     assert set(options["strings"]["es"]) == set(options["strings"]["en"])
 
-    view = client.get("/agents", params={"provider": "openrouter"}).json()
+    wanted = {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}
+    view = client.post("/agents", json=wanted).json()
     assert [f["label_key"] for f in view["flags"]] == [f.label_key for f in BEHAVIOR_FLAGS]
     values = {f["label_key"]: f["value"] for f in view["flags"]}
     assert values["agents.checkbox.content_fetch"] is True
@@ -391,9 +563,9 @@ def test_parity_with_the_shared_lists(config_path: Path) -> None:
             "deepseek/deepseek-v4.1-flash",
         )
         assert agent["rows"]["es"] and agent["rows"]["en"] and agent["prompt"]
-    text = client.get("/agents", params={"provider": "openrouter"}).text
+    text = client.post("/agents", json=wanted).text
     assert "base_url" not in text and "api_key_env" not in text
-    unknown = client.get("/agents", params={"provider": CANARY})
+    unknown = client.post("/agents", json={"provider": CANARY})
     assert unknown.status_code == 422 and CANARY not in unknown.text
 
 
