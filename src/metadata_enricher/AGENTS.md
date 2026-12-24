@@ -50,6 +50,13 @@ vocabulary, and is reachable from Visor and the library only. Details and invari
 | Core types | `types.py` — see "Core types" below |
 | Pre-execute validation | `validation.py` — has explicit redundant checks with "why" comments |
 
+## SHARED-PROCESS SAFETY (opt-in, off by default)
+
+`run_options.py` (`RunOptions`), `llm/budget.py`, `redaction.py`, `enrichers/net_guard.py`.
+See `docs/CONFIGURATION.md`. New logging in this package is redacted automatically; wrap a
+log argument in `redaction.Safe` only if it can hold no user content. New fetches of
+user-influenced URLs must go through `net_guard` when `guard_fetch` is set.
+
 ## CORE TYPES (`types.py`)
 
 | Type | Purpose | `extra` policy |

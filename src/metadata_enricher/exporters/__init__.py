@@ -10,11 +10,23 @@ from metadata_enricher.exporters.dataverse import (
     load_dataverse_export_config,
     to_dataverse_json,
 )
+from metadata_enricher.exporters.registry import (
+    EXPORT_FORMATS,
+    ExportContext,
+    ExportFormat,
+    ExportPayload,
+    available_formats,
+)
 
 __all__ = [
+    "EXPORT_FORMATS",
     "CroissantExportResult",
     "DataCiteExportResult",
     "DataverseExportResult",
+    "ExportContext",
+    "ExportFormat",
+    "ExportPayload",
+    "available_formats",
     "load_dataverse_export_config",
     "to_croissant_json",
     "to_datacite_json",

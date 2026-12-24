@@ -19,6 +19,8 @@ from typing import Any, cast
 
 import httpx
 
+from metadata_enricher.llm.budget import deadline_hook
+
 logger = logging.getLogger(__name__)
 
 TOKEN_URL = "https://orcid.org/oauth/token"
@@ -40,10 +42,18 @@ class ORCIDClient:
         client_id: str | None = None,
         client_secret: str | None = None,
         timeout: float = 30.0,
+        use_env: bool = True,
     ) -> None:
-        self._client = http_client or httpx.Client(timeout=timeout, follow_redirects=True)
-        self._client_id = client_id or os.environ.get("ORCID_CLIENT_ID")
-        self._client_secret = client_secret or os.environ.get("ORCID_CLIENT_SECRET")
+        self._client = http_client or httpx.Client(
+            event_hooks={"request": [deadline_hook]},
+            timeout=timeout,
+            follow_redirects=True,
+            trust_env=use_env,  # a caller's secret does not go through env proxies
+        )
+        self._client_id = client_id or (os.environ.get("ORCID_CLIENT_ID") if use_env else None)
+        self._client_secret = client_secret or (
+            os.environ.get("ORCID_CLIENT_SECRET") if use_env else None
+        )
         self._token: str | None = None
         self._token_fetch_failed = False
 
@@ -133,7 +143,8 @@ class ORCIDClient:
             token = cast("dict[str, Any]", response.json()).get("access_token")
         except httpx.HTTPError as exc:
             logger.warning("ORCID OAuth token request failed: %s", exc)
-            self._token_fetch_failed = True
+            # A timeout (the run deadline included) says nothing about the credentials.
+            self._token_fetch_failed = not isinstance(exc, httpx.TimeoutException)
             return None
         if not isinstance(token, str) or not token:
             logger.warning("ORCID OAuth token response missing access_token")

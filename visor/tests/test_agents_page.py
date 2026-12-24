@@ -13,11 +13,11 @@ from typing import Any
 
 import pytest
 
+from metadata_enricher.llm.quirks import strip_unsupported_on_responses
 from metadata_enricher.config.models import PipelineConfig, ProviderConfig
 from visor.pages.agents_page import (
     _handle_upload,
     sanitize_all_agents_extra_body,
-    _sanitize_extra_body_for_responses_api,
     _warn_model_override_mismatches,
 )
 
@@ -364,7 +364,7 @@ class TestSanitizeExtraBodyForResponsesApi:
             model_overrides=[{"model": "muse", "api_style": "responses"}],
         )
 
-        result = _sanitize_extra_body_for_responses_api(
+        result = strip_unsupported_on_responses(
             {"thinking": {"type": "disabled"}, "keep": "me"}, provider, "muse"
         )
 
@@ -377,7 +377,7 @@ class TestSanitizeExtraBodyForResponsesApi:
             model_overrides=[{"model": "muse", "api_style": "responses"}],
         )
 
-        result = _sanitize_extra_body_for_responses_api(
+        result = strip_unsupported_on_responses(
             {"thinking": {"type": "disabled"}, "seed": 42}, provider, "muse"
         )
 
@@ -386,17 +386,17 @@ class TestSanitizeExtraBodyForResponsesApi:
     async def test_leaves_chat_completions_models_untouched(self) -> None:
         provider = ProviderConfig(name="p0", api_key_env="P0_API_KEY")
 
-        result = _sanitize_extra_body_for_responses_api(
+        result = strip_unsupported_on_responses(
             {"thinking": {"type": "disabled"}}, provider, "plain-chat-model"
         )
 
         assert result == {"thinking": {"type": "disabled"}}
 
     async def test_noop_when_extra_body_provider_or_model_missing(self) -> None:
-        assert _sanitize_extra_body_for_responses_api(None, None, None) is None
-        assert _sanitize_extra_body_for_responses_api({}, None, "m") == {}
+        assert strip_unsupported_on_responses(None, None, None) is None
+        assert strip_unsupported_on_responses({}, None, "m") == {}
         provider = ProviderConfig(name="p0", api_key_env="P0_API_KEY")
-        assert _sanitize_extra_body_for_responses_api({"seed": 1}, provider, None) == {"seed": 1}
+        assert strip_unsupported_on_responses({"seed": 1}, provider, None) == {"seed": 1}
 
     async def test_strips_when_api_style_is_responses_at_the_provider_level(self) -> None:
         """Same outcome as the model_overrides-scoped test above, but via
@@ -405,7 +405,7 @@ class TestSanitizeExtraBodyForResponsesApi:
         override at all. Only the model_overrides path had coverage."""
         provider = ProviderConfig(name="p0", api_key_env="P0_API_KEY", api_style="responses")
 
-        result = _sanitize_extra_body_for_responses_api(
+        result = strip_unsupported_on_responses(
             {"thinking": {"type": "disabled"}, "keep": "me"}, provider, "any-model"
         )
 

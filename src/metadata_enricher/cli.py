@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 import typer
 import yaml
@@ -15,12 +14,7 @@ from dotenv import find_dotenv, load_dotenv
 from metadata_enricher import __version__
 from metadata_enricher.config.loader import load_config, find_config
 from metadata_enricher.config.models import ProviderConfig
-from metadata_enricher.exporters import (
-    CroissantExportResult,
-    DataCiteExportResult,
-    to_croissant_json,
-    to_datacite_json,
-)
+from metadata_enricher.exporters.registry import EXPORT_FORMATS, ExportContext
 from metadata_enricher.input_sources.filesystem import FilesystemInputSource
 from metadata_enricher.output import OutputWriter
 from metadata_enricher.pipeline import Pipeline
@@ -31,11 +25,9 @@ from metadata_enricher.validation import PreFlightValidator
 logger = logging.getLogger(__name__)
 
 # Additional export formats `process --export` can write alongside the
-# primary CDIF output. Each maps to a pure, never-raising crosswalk in
-# metadata_enricher.exporters -- no LLM call, so requesting one costs
-# nothing beyond a bit of CPU. Keep this in sync with _write_export's
-# if/else below if a third format is ever added.
-_EXPORT_FORMATS = ("datacite", "croissant")
+# primary CDIF output: every registered format that needs no LLM call, so
+# requesting one costs nothing beyond a bit of CPU.
+_EXPORT_FORMATS = tuple(f.id for f in EXPORT_FORMATS if not f.primary and not f.uses_llm)
 
 
 def _write_export(fmt: str, document: MetadataDocument, primary_target: Path) -> list[str]:
@@ -49,22 +41,12 @@ def _write_export(fmt: str, document: MetadataDocument, primary_target: Path) ->
     """
     export_path = primary_target.with_suffix(f".{fmt}.json")
     try:
-        payload: dict[str, Any]
-        warnings: list[str]
-        if fmt == "datacite":
-            datacite_result: DataCiteExportResult = to_datacite_json(document)
-            payload = datacite_result.datacite_json
-            warnings = list(datacite_result.warnings)
-        else:
-            croissant_result: CroissantExportResult = to_croissant_json(document)
-            payload = croissant_result.croissant_json
-            warnings = list(croissant_result.warnings)
+        export_format = next(f for f in EXPORT_FORMATS if f.id == fmt)
+        payload = export_format.convert(document, ExportContext())
         export_path.parent.mkdir(parents=True, exist_ok=True)
-        export_path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False, default=str), encoding="utf-8"
-        )
+        export_path.write_text(payload.to_json(), encoding="utf-8")
         logger.info("Wrote %s export to %s", fmt, export_path)
-        return [f"{fmt} export: {w}" for w in warnings]
+        return [f"{fmt} export: {w}" for w in payload.warnings]
     except Exception as exc:  # noqa: BLE001 - never let an export failure touch the primary output
         logger.warning("Failed to write %s export to %s: %s", fmt, export_path, exc)
         return [f"{fmt} export failed: {exc}"]
@@ -160,7 +142,7 @@ def list_providers(
     typer.echo(f"Providers in {config_path}:")
     for p in pipeline_config.providers:
         default = " (default)" if p.name == pipeline_config.default_provider else ""
-        typer.echo(f"  - {p.name}: {p.base_url}{default}")
+        typer.echo(f"  - {p.name}: {p.effective_base_url()}{default}")
 
 
 @app.command(name="list-known-providers")
@@ -198,7 +180,7 @@ def list_known_providers(
         return
     typer.echo(f"Known providers ({pool_path}, autofill presets — not runtime config):")
     for p in providers:
-        typer.echo(f"  - {p.name}: {p.base_url} (api_key_env={p.api_key_env})")
+        typer.echo(f"  - {p.name}: {p.effective_base_url()} (api_key_env={p.api_key_env})")
 
 
 @app.command()

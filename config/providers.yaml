@@ -1,13 +1,18 @@
 # LLM provider presets -- NOT read by the pipeline.
-# This is the pool Visor's Settings tab autofills from ("add a provider") and
-# what `gema list-known-providers` prints. A provider only takes effect once
-# it's in config/agents.yaml's own `providers:` list.
+# This is the pool Visor's Settings tab autofills from ("add a provider"), what
+# `gema list-known-providers` prints, and the providers the public web service
+# (service/) offers. A provider only takes effect in the CLI and Visor once it's
+# in config/agents.yaml's own `providers:` list.
+#
+# The service offers every preset here with a public https base_url (and
+# "openai"); `service:` at the end of the file only adds page labels and marks.
 providers:
   - name: zai-coding-plan
     api_key_env: ZAI_API_KEY
     base_url: https://api.z.ai/api/coding/paas/v4
     seed: 42
     default: true
+    max_workers: 1  # rate limit: see config/agents.yaml
 
   - name: opencode
     api_key_env: OPENCODE_API_KEY
@@ -41,12 +46,292 @@ providers:
     base_url: null
     default: false
 
+  # https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk
+  # Not offered by the public service (service/providers.py).
   - name: anthropic
     api_key_env: ANTHROPIC_API_KEY
-    base_url: null
+    base_url: https://api.anthropic.com/v1/
     default: false
 
   - name: openrouter
     api_key_env: OPENROUTER_API_KEY
     base_url: https://openrouter.ai/api/v1
     default: false
+
+  # Each base_url below was checked against the linked documentation on 2026-12-23.
+  # None has been checked with a real run.
+
+  # https://opencode.ai/docs/zen/
+  - name: opencode-zen
+    api_key_env: OPENCODE_API_KEY
+    base_url: https://opencode.ai/inference/openai/v1
+    default: false
+    session_header: x-opencode-session
+
+  # https://docs.z.ai/guides/develop/openai/python
+  - name: zai
+    api_key_env: ZAI_API_KEY
+    base_url: https://api.z.ai/api/paas/v4
+    default: false
+
+  # https://api-docs.deepseek.com/
+  - name: deepseek
+    api_key_env: DEEPSEEK_API_KEY
+    base_url: https://api.deepseek.com
+    default: false
+
+  # https://ai.google.dev/gemini-api/docs/openai
+  - name: gemini
+    api_key_env: GEMINI_API_KEY
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    default: false
+
+  # https://console.groq.com/docs/openai
+  - name: groq
+    api_key_env: GROQ_API_KEY
+    base_url: https://api.groq.com/openai/v1
+    default: false
+
+  # https://docs.mistral.ai/api/endpoint/chat
+  - name: mistral
+    api_key_env: MISTRAL_API_KEY
+    base_url: https://api.mistral.ai/v1
+    default: false
+
+  # https://docs.x.ai/developers/rest-api-reference
+  - name: xai
+    api_key_env: XAI_API_KEY
+    base_url: https://api.x.ai/v1
+    default: false
+
+  # https://docs.together.ai/docs/inference/openai-compatibility
+  - name: together
+    api_key_env: TOGETHER_API_KEY
+    base_url: https://api.together.ai/v1
+    default: false
+
+  # https://docs.fireworks.ai/tools-sdks/openai-compatibility
+  - name: fireworks
+    api_key_env: FIREWORKS_API_KEY
+    base_url: https://api.fireworks.ai/inference/v1
+    default: false
+
+  # https://inference-docs.cerebras.ai/resources/openai
+  - name: cerebras
+    api_key_env: CEREBRAS_API_KEY
+    base_url: https://api.cerebras.ai/v1
+    default: false
+
+  # https://docs.deepinfra.com/chat/overview
+  - name: deepinfra
+    api_key_env: DEEPINFRA_API_KEY
+    base_url: https://api.deepinfra.com/v1/openai
+    default: false
+
+  # https://docs.sambanova.ai/docs/en/integrations/openai-agents
+  - name: sambanova
+    api_key_env: SAMBANOVA_API_KEY
+    base_url: https://api.sambanova.ai/v1
+    default: false
+
+  # https://docs.api.nvidia.com/nim/reference/llm-apis
+  - name: nvidia
+    api_key_env: NVIDIA_API_KEY
+    base_url: https://integrate.api.nvidia.com/v1
+    default: false
+
+  # https://huggingface.co/docs/inference-providers
+  - name: huggingface
+    api_key_env: HF_TOKEN
+    base_url: https://router.huggingface.co/v1
+    default: false
+
+  # https://platform.kimi.ai/docs/guide/migrating-from-openai-to-kimi
+  - name: moonshot
+    api_key_env: MOONSHOT_API_KEY
+    base_url: https://api.moonshot.ai/v1
+    default: false
+
+  # https://platform.minimax.io/docs/api-reference/text-openai-api
+  - name: minimax
+    api_key_env: MINIMAX_API_KEY
+    base_url: https://api.minimax.io/v1
+    default: false
+
+  # https://www.alibabacloud.com/help/en/model-studio/base-url (Singapore keys)
+  - name: dashscope
+    api_key_env: DASHSCOPE_API_KEY
+    base_url: https://dashscope-intl.aliyuncs.com/compatible-mode/v1
+    default: false
+
+  # https://docs.siliconflow.com/en/userguide/quickstart
+  - name: siliconflow
+    api_key_env: SILICONFLOW_API_KEY
+    base_url: https://api.siliconflow.com/v1
+    default: false
+
+  # https://docs.novita.ai/guides/llm-api
+  - name: novita
+    api_key_env: NOVITA_API_KEY
+    base_url: https://api.novita.ai/openai/v1
+    default: false
+
+  # https://hyperbolic.ai/docs
+  - name: hyperbolic
+    api_key_env: HYPERBOLIC_API_KEY
+    base_url: https://api.hyperbolic.ai/inference/v1
+    default: false
+
+  # https://docs.tokenfactory.nebius.com/quickstart
+  - name: nebius
+    api_key_env: NEBIUS_API_KEY
+    base_url: https://api.tokenfactory.nebius.com/v1
+    default: false
+
+  # https://docs.cohere.com/docs/compatibility-api
+  - name: cohere
+    api_key_env: COHERE_API_KEY
+    base_url: https://api.cohere.ai/compatibility/v1
+    default: false
+
+  # https://docs.venice.ai/getting-started/quick-start
+  - name: venice
+    api_key_env: VENICE_API_KEY
+    base_url: https://api.venice.ai/api/v1
+    default: false
+
+  # https://chutes.ai/llms.txt
+  - name: chutes
+    api_key_env: CHUTES_API_KEY
+    base_url: https://llm.chutes.ai/v1
+    default: false
+
+  # https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions
+  - name: vercel
+    api_key_env: AI_GATEWAY_API_KEY
+    base_url: https://ai-gateway.vercel.sh/v1
+    default: false
+
+  # https://docs.requesty.ai/quickstart
+  - name: requesty
+    api_key_env: REQUESTY_API_KEY
+    base_url: https://router.requesty.ai/v1
+    default: false
+
+  # https://www.scaleway.com/en/docs/generative-apis/quickstart/
+  - name: scaleway
+    api_key_env: SCW_SECRET_KEY
+    base_url: https://api.scaleway.ai/v1
+    default: false
+
+  # https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-responses-api
+  - name: ovhcloud
+    api_key_env: OVH_AI_ENDPOINTS_ACCESS_TOKEN
+    base_url: https://oai.endpoints.kepler.ai.cloud.ovh.net/v1
+    default: false
+
+  # https://console.upstage.ai/docs/getting-started
+  - name: upstage
+    api_key_env: UPSTAGE_API_KEY
+    base_url: https://api.upstage.ai/v1
+    default: false
+
+  # https://platform.stepfun.ai/docs/en/quickstart/overview
+  - name: stepfun
+    api_key_env: STEPFUN_API_KEY
+    base_url: https://api.stepfun.ai/v1
+    default: false
+
+  # https://friendli.ai/docs/guides/openai-compatibility
+  - name: friendli
+    api_key_env: FRIENDLI_TOKEN
+    base_url: https://api.friendli.ai/serverless/v1
+    default: false
+
+  # https://docs.baseten.co/inference/model-apis/overview
+  - name: baseten
+    api_key_env: BASETEN_API_KEY
+    base_url: https://inference.baseten.co/v1
+    default: false
+
+  # https://docs.nscale.com/docs/use-cases/chat
+  - name: nscale
+    api_key_env: NSCALE_API_KEY
+    base_url: https://inference.api.nscale.com/v1
+    default: false
+
+  # https://featherless.ai/docs/api-reference-models
+  - name: featherless
+    api_key_env: FEATHERLESS_API_KEY
+    base_url: https://api.featherless.ai/v1
+    default: false
+
+  # https://docs.parasail.io/parasail-docs/quickstart/serverless
+  - name: parasail
+    api_key_env: PARASAIL_API_KEY
+    base_url: https://api.parasail.io/v1
+    default: false
+
+  # https://docs.ai21.com/reference/jamba-1-6-api-ref
+  - name: ai21
+    api_key_env: AI21_API_KEY
+    base_url: https://api.ai21.com/studio/v1
+    default: false
+
+  # https://docs.inceptionlabs.ai/get-started
+  - name: inception
+    api_key_env: INCEPTION_API_KEY
+    base_url: https://api.inceptionlabs.ai/v1
+    default: false
+
+  # https://mimo.mi.com/platform/docs
+  - name: xiaomi
+    api_key_env: MIMO_API_KEY
+    base_url: https://api.xiaomimimo.com/v1
+    default: false
+
+# Read by the web service only. `verified` means a real generation run has succeeded.
+# `default_model` prefills the page's model field.
+service:
+  opencode: {label: OpenCode Go, verified: true, default_model: deepseek-v4.1-flash}
+  openrouter: {label: OpenRouter, default_model: deepseek/deepseek-v4.1-flash}
+  zai-coding-plan: {label: Z.AI (Coding Plan)}
+  openai: {label: OpenAI}
+  opencode-zen: {label: OpenCode Zen}
+  zai: {label: Z.AI}
+  deepseek: {label: DeepSeek}
+  gemini: {label: Google Gemini}
+  groq: {label: Groq}
+  mistral: {label: Mistral}
+  xai: {label: xAI}
+  together: {label: Together AI}
+  fireworks: {label: Fireworks AI}
+  cerebras: {label: Cerebras}
+  deepinfra: {label: DeepInfra}
+  sambanova: {label: SambaNova}
+  nvidia: {label: NVIDIA}
+  huggingface: {label: Hugging Face}
+  moonshot: {label: Moonshot AI (Kimi)}
+  minimax: {label: MiniMax}
+  dashscope: {label: Alibaba Cloud Model Studio}
+  siliconflow: {label: SiliconFlow}
+  novita: {label: Novita AI}
+  hyperbolic: {label: Hyperbolic}
+  nebius: {label: Nebius Token Factory}
+  cohere: {label: Cohere}
+  venice: {label: Venice}
+  chutes: {label: Chutes}
+  vercel: {label: Vercel AI Gateway}
+  requesty: {label: Requesty}
+  scaleway: {label: Scaleway}
+  ovhcloud: {label: OVHcloud}
+  upstage: {label: Upstage}
+  stepfun: {label: StepFun}
+  friendli: {label: FriendliAI}
+  baseten: {label: Baseten}
+  nscale: {label: Nscale}
+  featherless: {label: Featherless}
+  parasail: {label: Parasail}
+  ai21: {label: AI21}
+  inception: {label: Inception}
+  xiaomi: {label: Xiaomi MiMo}

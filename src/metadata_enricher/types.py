@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 
 class TokenUsage(BaseModel):
@@ -38,6 +38,8 @@ class ResourceDescription(BaseModel):
     description: str | None = None
     doi: str | None = None
     fetched_content: str | None = None
+    # See enrichers/country_extractor.detect_country. Private: not input or output.
+    _country_memo: tuple[str | None, str | None, str | None] | None = PrivateAttr(default=None)
 
 
 class GuardrailEvent(BaseModel):

@@ -32,6 +32,7 @@ from openai.lib._pydantic import to_strict_json_schema
 from pydantic import BaseModel, ValidationError
 
 from metadata_enricher.llm.base import LLMConfig
+from metadata_enricher.llm.budget import RunBudget, drop_env_identity, safety_client_kwargs
 from metadata_enricher.llm.tools import execute_tool, tool_schemas
 from metadata_enricher.types import TokenUsage
 
@@ -309,7 +310,9 @@ class ResponsesLLMClient:
     Completions.
     """
 
-    def __init__(self, config: LLMConfig, max_retries: int = 3) -> None:
+    def __init__(
+        self, config: LLMConfig, max_retries: int = 3, budget: RunBudget | None = None
+    ) -> None:
         self._config = config
         self._max_retries = max_retries
 
@@ -330,7 +333,12 @@ class ResponsesLLMClient:
         if config.base_url is not None:
             raw_client_kwargs["base_url"] = config.base_url
 
+        raw_client_kwargs.update(
+            safety_client_kwargs(budget, config.isolate_env, config.base_url)
+        )
         self._raw_client = OpenAI(**raw_client_kwargs)
+        if config.isolate_env:
+            drop_env_identity(self._raw_client)
 
     @property
     def model(self) -> str:

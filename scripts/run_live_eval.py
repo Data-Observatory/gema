@@ -468,7 +468,7 @@ def main(argv: list[str] | None = None) -> None:
                 resource_json=resource_json,
                 judge_model=judge_model,
                 api_key=judge_api_key,
-                base_url=judge_provider.base_url,
+                base_url=judge_provider.effective_base_url(),
             )
             logger.info("  DeepEval overall score: %.3f", deepeval_score)
         except Exception as exc:

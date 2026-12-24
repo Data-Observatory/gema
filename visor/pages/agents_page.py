@@ -8,7 +8,7 @@ lives on AgentConfig.model (a free-text string passed straight through to
 the LLM client — see llm/factory.py) and is a combobox (ui.select with
 with_input=True): no options until "Refresh models" is clicked, which
 fetches the real list from that provider's own `/models` endpoint (see
-model_catalog.py) using whatever key is saved in Settings for it — never
+ui_shared/model_catalog.py) using whatever key is saved in Settings for it — never
 a hardcoded/curated list, since that would go stale and wrongly imply
 only listed models work. Typing any other model id is always accepted
 regardless of whether a refresh has happened. Whichever provider each
@@ -75,10 +75,11 @@ from metadata_enricher.config.models import (
     ReasoningEffort,
     find_model_override_elsewhere,
 )
-from metadata_enricher.llm.responses_client import UNSUPPORTED_EXTRA_BODY_KEYS_ON_RESPONSES
+from metadata_enricher.llm.quirks import strip_unsupported_on_responses
+from metadata_enricher.ui_shared.model_catalog import fetch_provider_models
+from metadata_enricher.ui_shared.agents import BEHAVIOR_FLAGS, advanced_rows
 from visor.bootstrap import reconcile_provider_extra_body
 from visor.i18n import t
-from visor.model_catalog import fetch_provider_models
 from visor.session_settings import load_session_settings, save_session_settings
 from visor.settings import VisorSettings
 
@@ -174,13 +175,7 @@ def _persist_overrides(
             },
             dataverse_agent_override=dataverse_override,
             pipeline_behavior={
-                "enable_content_fetch": pipeline_config.enable_content_fetch,
-                "enable_js_render_fallback": pipeline_config.enable_js_render_fallback,
-                "enable_doi_resolution": pipeline_config.enable_doi_resolution,
-                "enable_identifier_enrichment": pipeline_config.enable_identifier_enrichment,
-                "validate_pids": pipeline_config.validate_pids,
-                "validate_pids_live": pipeline_config.validate_pids_live,
-                "validate_shacl_conformance": pipeline_config.validate_shacl_conformance,
+                flag.field: getattr(pipeline_config, flag.field) for flag in BEHAVIOR_FLAGS
             },
         )
     )
@@ -230,37 +225,10 @@ def _warn_model_override_mismatches(
         )
 
 
-def _sanitize_extra_body_for_responses_api(
-    agent_extra_body: dict[str, Any] | None,
-    provider: ProviderConfig | None,
-    model: str | None,
-) -> dict[str, Any] | None:
-    """Strip any extra_body key that ResponsesLLMClient would silently drop
-    (and warn about, forever, on every call) for this agent's resolved
-    api_style -- e.g. a stale ``{"thinking": {...}}`` left over from
-    switching an agent's model away from deepseek-v4-flash onto a
-    Responses-API model like muse-spark-1.3-contributor. Driven off the
-    same UNSUPPORTED_EXTRA_BODY_KEYS_ON_RESPONSES list the client itself
-    uses, keyed by resolved api_style rather than any specific model name,
-    so this stays correct for any future Responses-API model, not just
-    muse-spark. A no-op when there's nothing to strip, the agent isn't on
-    the Responses API, or extra_body already has none of those keys."""
-    if not agent_extra_body or provider is None or not model:
-        return agent_extra_body
-    if provider.effective_api_style(model) != "responses":
-        return agent_extra_body
-    cleaned = {
-        key: value
-        for key, value in agent_extra_body.items()
-        if key not in UNSUPPORTED_EXTRA_BODY_KEYS_ON_RESPONSES
-    }
-    return cleaned or None
-
-
 def sanitize_all_agents_extra_body(
     pipeline_config: PipelineConfig, dataverse_export_config: DataverseExportConfig | None
 ) -> None:
-    """Runs _sanitize_extra_body_for_responses_api() over every agent (and
+    """Runs strip_unsupported_on_responses() over every agent (and
     the Dataverse classifier, if configured) -- called right before every
     _persist_overrides() in this module, so it catches a stale extra_body
     regardless of which control changed the (provider, model) pair: the
@@ -286,7 +254,7 @@ def sanitize_all_agents_extra_body(
         agents_and_dataverse.append(dataverse_export_config.agent)
     for agent in agents_and_dataverse:
         provider = next((p for p in pipeline_config.providers if p.name == agent.provider), None)
-        agent.extra_body = _sanitize_extra_body_for_responses_api(
+        agent.extra_body = strip_unsupported_on_responses(
             agent.extra_body, provider, agent.model
         )
 
@@ -662,62 +630,17 @@ def render_agents(
                 ui.label(t("agents.pipeline_behavior.title")).classes("text-subtitle1 text-bold")
                 ui.label(t("agents.pipeline_behavior.intro")).classes("text-caption")
 
-                content_fetch_checkbox = (
-                    ui.checkbox(
-                        t("agents.checkbox.content_fetch"),
-                        value=pipeline_config.enable_content_fetch,
+                behavior_checkboxes: dict[str, ui.checkbox] = {}
+                for flag in BEHAVIOR_FLAGS:
+                    checkbox = (
+                        ui.checkbox(t(flag.label_key), value=getattr(pipeline_config, flag.field))
+                        .tooltip(t(flag.tooltip_key))
+                        .mark("pipeline-" + flag.field.replace("_", "-"))
                     )
-                    .tooltip(t("agents.checkbox.content_fetch.tooltip"))
-                    .mark("pipeline-enable-content-fetch")
-                )
-                js_render_fallback_checkbox = (
-                    ui.checkbox(
-                        t("agents.checkbox.js_render_fallback"),
-                        value=pipeline_config.enable_js_render_fallback,
-                    )
-                    .tooltip(t("agents.checkbox.js_render_fallback.tooltip"))
-                    .mark("pipeline-enable-js-render-fallback")
-                    .bind_enabled_from(content_fetch_checkbox, "value")
-                )
-                doi_resolution_checkbox = (
-                    ui.checkbox(
-                        t("agents.checkbox.doi_resolution"),
-                        value=pipeline_config.enable_doi_resolution,
-                    )
-                    .tooltip(t("agents.checkbox.doi_resolution.tooltip"))
-                    .mark("pipeline-enable-doi-resolution")
-                )
-                identifier_enrichment_checkbox = (
-                    ui.checkbox(
-                        t("agents.checkbox.identifier_enrichment"),
-                        value=pipeline_config.enable_identifier_enrichment,
-                    )
-                    .tooltip(t("agents.checkbox.identifier_enrichment.tooltip"))
-                    .mark("pipeline-enable-identifier-enrichment")
-                )
-                validate_pids_checkbox = (
-                    ui.checkbox(
-                        t("agents.checkbox.validate_pids"),
-                        value=pipeline_config.validate_pids,
-                    )
-                    .tooltip(t("agents.checkbox.validate_pids.tooltip"))
-                    .mark("pipeline-validate-pids")
-                )
-                validate_pids_live_checkbox = (
-                    ui.checkbox(
-                        t("agents.checkbox.validate_pids_live"),
-                        value=pipeline_config.validate_pids_live,
-                    )
-                    .tooltip(t("agents.checkbox.validate_pids_live.tooltip"))
-                    .mark("pipeline-validate-pids-live")
-                )
-                validate_shacl_conformance_checkbox = (
-                    ui.checkbox(
-                        t("agents.checkbox.validate_shacl_conformance"),
-                        value=pipeline_config.validate_shacl_conformance,
-                    )
-                    .tooltip(t("agents.checkbox.validate_shacl_conformance.tooltip"))
-                    .mark("pipeline-validate-shacl-conformance")
+                    behavior_checkboxes[flag.field] = checkbox
+                # A sub-option of content fetch.
+                behavior_checkboxes["enable_js_render_fallback"].bind_enabled_from(
+                    behavior_checkboxes["enable_content_fetch"], "value"
                 )
 
             for agent in pipeline_config.agents:
@@ -825,13 +748,8 @@ def render_agents(
                             ).classes("text-caption")
 
                     with ui.expansion(t("agents.advanced"), icon="tune").classes("w-full q-mt-sm"):
-                        deps = ", ".join(agent.depends_on) or t("agents.runs_after.nothing")
-                        ui.label(t("agents.runs_after", deps=deps))
-                        ui.label(t("agents.produces_fields", fields=", ".join(agent.fields)))
-                        if agent.tools:
-                            ui.label(t("agents.tools", tools=", ".join(agent.tools)))
-                        if agent.extra_body:
-                            ui.label(t("agents.extra_body", extra_body=agent.extra_body))
+                        for row in advanced_rows(agent, t):
+                            ui.label(row)
                         ui.label(t("agents.prompt_readonly")).classes("text-caption q-mt-sm")
                         ui.code(agent.prompt, language=None).classes("w-full")
 
@@ -903,15 +821,8 @@ def render_agents(
                         )
 
             def _save() -> None:
-                pipeline_config.enable_content_fetch = content_fetch_checkbox.value
-                pipeline_config.enable_js_render_fallback = js_render_fallback_checkbox.value
-                pipeline_config.enable_doi_resolution = doi_resolution_checkbox.value
-                pipeline_config.enable_identifier_enrichment = identifier_enrichment_checkbox.value
-                pipeline_config.validate_pids = validate_pids_checkbox.value
-                pipeline_config.validate_pids_live = validate_pids_live_checkbox.value
-                pipeline_config.validate_shacl_conformance = (
-                    validate_shacl_conformance_checkbox.value
-                )
+                for flag in BEHAVIOR_FLAGS:
+                    setattr(pipeline_config, flag.field, behavior_checkboxes[flag.field].value)
                 for agent in pipeline_config.agents:
                     agent.provider = provider_selects[agent.id].value
                     agent.model = model_inputs[agent.id].value.strip() or None
@@ -971,18 +882,11 @@ async def _handle_upload(
     pipeline_config.default_provider = validated.default_provider
     pipeline_config.strategies = validated.strategies
     pipeline_config.max_workers = validated.max_workers
-    pipeline_config.enable_identifier_enrichment = validated.enable_identifier_enrichment
-    pipeline_config.enable_content_fetch = validated.enable_content_fetch
-    pipeline_config.enable_js_render_fallback = validated.enable_js_render_fallback
-    pipeline_config.enable_doi_resolution = validated.enable_doi_resolution
-    pipeline_config.validate_pids = validated.validate_pids
-    pipeline_config.validate_pids_live = validated.validate_pids_live
-    # _download() serializes the whole model (model_dump), so a downloaded
-    # config always carries every PipelineConfig field -- this per-field
-    # copy back must be kept in sync or a field silently reverts to its
-    # default on every download/edit/upload round-trip (found missing for
-    # validate_shacl_conformance, added when that flag was introduced).
-    pipeline_config.validate_shacl_conformance = validated.validate_shacl_conformance
+    # _download() serializes the whole model (model_dump), so a downloaded config
+    # always carries every PipelineConfig field -- a field not copied back here
+    # silently reverts to its default on a download/edit/upload round-trip.
+    for flag in BEHAVIOR_FLAGS:
+        setattr(pipeline_config, flag.field, getattr(validated, flag.field))
 
     refresh_cards()
     ui.notify(t("agents.upload.applied", count=len(validated.agents)), type="positive")

@@ -15,6 +15,8 @@ from typing import Any, cast
 
 import httpx
 
+from metadata_enricher.llm.budget import deadline_hook
+
 logger = logging.getLogger(__name__)
 
 _RESERVED_CHARS = "\\" + "+-&|!(){}[]^\"~*?:/"
@@ -45,7 +47,7 @@ class RORClient:
             timeout: Request timeout in seconds. Only used when http_client
                 is None.
         """
-        self._client = http_client or httpx.Client(
+        self._client = http_client or httpx.Client(event_hooks={"request": [deadline_hook]}, 
             timeout=timeout, follow_redirects=True
         )
         self._client_id = client_id

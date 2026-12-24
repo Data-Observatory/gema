@@ -952,6 +952,7 @@ providers:
     reasoning_effort: medium
 - name: anthropic
   api_key_env: ANTHROPIC_API_KEY
+  base_url: https://api.anthropic.com/v1/
 - name: zai-coding-plan
   api_key_env: ZAI_API_KEY
   base_url: https://api.z.ai/api/coding/paas/v4

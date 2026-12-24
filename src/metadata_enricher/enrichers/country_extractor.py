@@ -15,6 +15,8 @@ import re
 from typing import Optional
 from urllib.parse import urlparse
 
+from metadata_enricher.types import ResourceDescription
+
 # Exceptions where the ccTLD does NOT match its ISO 3166-1 alpha-2 code.
 # Most ccTLDs are the ISO code lowercased, so we handle those algorithmically.
 # These are the few that diverge (deprecated/redirected ccTLDs).
@@ -29,35 +31,55 @@ _CCTLD_EXCEPTIONS: dict[str, str] = {
 
 _GENERIC_TLDS: frozenset[str] = frozenset({"com", "org", "net", "edu", "gov", "io"})
 
-# Precompiled regex patterns for HTML metadata extraction.
-_RE_OG_LOCALE = re.compile(
-    r'<meta[^>]+property=["\']og:locale["\'][^>]+content=["\']([^"\']+)["\']',
-    re.IGNORECASE,
-)
-_RE_OG_LOCALE_SWAPPED = re.compile(
-    r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:locale["\']',
-    re.IGNORECASE,
-)
-_RE_GEO_COUNTRY = re.compile(
-    r'<meta[^>]+name=["\']geo\.country["\'][^>]+content=["\']([^"\']+)["\']',
-    re.IGNORECASE,
-)
-_RE_GEO_COUNTRY_SWAPPED = re.compile(
-    r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']geo\.country["\']',
-    re.IGNORECASE,
-)
-_RE_GEO_REGION = re.compile(
-    r'<meta[^>]+name=["\']geo\.region["\'][^>]+content=["\']([^"\']+)["\']',
-    re.IGNORECASE,
-)
-_RE_GEO_REGION_SWAPPED = re.compile(
-    r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']geo\.region["\']',
-    re.IGNORECASE,
-)
-_RE_HTML_LANG = re.compile(
-    r'<html[^>]+lang=["\']([^"\']+)["\']',
-    re.IGNORECASE,
-)
+# HTML metadata is matched in two linear steps: cut out each tag, then look for the
+# attributes inside it. One regex over the whole page backtracks catastrophically on
+# hostile input (e.g. "<meta content='" repeated).
+# ">" ends a <meta> tag except inside a content value.
+_RE_META_TAG = re.compile(r"""<meta((?:content=["'][^"'<]*["']|[^<>])*)""", re.IGNORECASE)
+_RE_HTML_TAG = re.compile(r"<html([^<>]*)", re.IGNORECASE)
+
+
+def _value_of(attribute: str) -> re.Pattern[str]:
+    # A lookahead, so that a match inside another attribute's value is not skipped.
+    return re.compile(rf'(?={attribute}=["\']([^"\']+)["\'])', re.IGNORECASE)
+
+
+_RE_CONTENT = _value_of("content")
+_RE_LANG = _value_of("lang")
+_RE_OG_LOCALE = re.compile(r'property=["\']og:locale["\']', re.IGNORECASE)
+_RE_GEO_COUNTRY = re.compile(r'name=["\']geo\.country["\']', re.IGNORECASE)
+_RE_GEO_REGION = re.compile(r'name=["\']geo\.region["\']', re.IGNORECASE)
+
+
+def _meta_content(html: str, marker: re.Pattern[str]) -> Optional[str]:
+    """``content`` of the first <meta> tag carrying *marker*. A tag with the marker
+    before ``content`` wins over one with it after, wherever each is on the page."""
+    swapped: Optional[str] = None
+    for tag in _RE_META_TAG.finditer(html):
+        attributes = tag.group(1)
+        found = marker.search(attributes, 1)
+        if found is None:
+            continue
+        values = list(_RE_CONTENT.finditer(attributes, 1))
+        if values and values[-1].start() > found.end():
+            return values[-1].group(1)
+        if swapped is None:
+            last = None
+            for match in marker.finditer(attributes):
+                last = match
+            assert last is not None  # found above
+            for value in values:
+                if value.end(1) + 1 < last.start():
+                    swapped = value.group(1)
+    return swapped
+
+
+def _html_lang(html: str) -> Optional[str]:
+    for tag in _RE_HTML_TAG.finditer(html):
+        values = list(_RE_LANG.finditer(tag.group(1), 1))
+        if values:
+            return values[-1].group(1)
+    return None
 
 
 def _extract_country_from_locale(locale: str) -> Optional[str]:
@@ -123,30 +145,30 @@ class CountryExtractor:
             return None
 
         # 1. og:locale
-        m = _RE_OG_LOCALE.search(html_content) or _RE_OG_LOCALE_SWAPPED.search(html_content)
-        if m:
-            result = _extract_country_from_locale(m.group(1))
+        locale = _meta_content(html_content, _RE_OG_LOCALE)
+        if locale:
+            result = _extract_country_from_locale(locale)
             if result:
                 return result
 
         # 2. geo.country (direct two-letter code)
-        m = _RE_GEO_COUNTRY.search(html_content) or _RE_GEO_COUNTRY_SWAPPED.search(html_content)
-        if m:
-            candidate = m.group(1).strip().upper()
+        country = _meta_content(html_content, _RE_GEO_COUNTRY)
+        if country:
+            candidate = country.strip().upper()
             if re.fullmatch(r"[A-Z]{2}", candidate):
                 return candidate
 
         # 3. geo.region (e.g. "CL-RM")
-        m = _RE_GEO_REGION.search(html_content) or _RE_GEO_REGION_SWAPPED.search(html_content)
-        if m:
-            result = _extract_country_from_region(m.group(1))
+        region = _meta_content(html_content, _RE_GEO_REGION)
+        if region:
+            result = _extract_country_from_region(region)
             if result:
                 return result
 
         # 4. <html lang="...">
-        m = _RE_HTML_LANG.search(html_content)
-        if m:
-            result = _extract_country_from_locale(m.group(1))
+        lang = _html_lang(html_content)
+        if lang:
+            result = _extract_country_from_locale(lang)
             if result:
                 return result
 
@@ -219,3 +241,13 @@ class CountryExtractor:
             return self.extract_from_url(url)
 
         return None
+
+
+def detect_country(extractor: CountryExtractor, resource: ResourceDescription) -> Optional[str]:
+    """``extractor.extract_country`` for *resource*, computed once and remembered on it."""
+    key = (resource.fetched_content, resource.url)
+    memo = resource._country_memo
+    if memo is None or memo[0] is not key[0] or memo[1] != key[1]:
+        memo = (*key, extractor.extract_country(html_content=key[0], url=key[1]))
+        resource._country_memo = memo
+    return memo[2]

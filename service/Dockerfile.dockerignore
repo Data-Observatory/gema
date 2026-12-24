@@ -1,0 +1,15 @@
+# Allowlist: nothing else (in particular .env) can reach the image.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src
+!service
+!config/agents.yaml
+!config/dataverse_export.yaml
+!config/providers.yaml
+**/__pycache__
+**/.env*
+service/tests
+service/infra

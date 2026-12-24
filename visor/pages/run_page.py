@@ -14,20 +14,24 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
 from nicegui import events, run, ui
 
-from metadata_enricher.config.models import DataverseExportConfig, PipelineConfig
-from metadata_enricher.exporters.croissant import to_croissant_json
-from metadata_enricher.exporters.datacite import to_datacite_json
-from metadata_enricher.exporters.dataverse import to_dataverse_json
+from metadata_enricher.config.models import (
+    DataverseExportConfig,
+    PipelineConfig,
+    ProviderConfig,
+)
+from metadata_enricher.exporters.registry import ExportContext, ExportFormat, available_formats
 from metadata_enricher.llm.factory import clear_response_cache
 from metadata_enricher.output import OutputWriter
 from metadata_enricher.pipeline import PipelineResult
 from metadata_enricher.schemas.base import Schema
+from metadata_enricher.ui_shared.errors import is_auth_error
+from metadata_enricher.ui_shared.fields import INPUT_FIELDS, json_template
 from visor.glue import run_single, write_temp_input_from_dict, write_temp_input_from_text
 from visor.i18n import t
 from visor.log_stream import LogCapture, drain, start_capturing, stop_capturing
@@ -41,57 +45,6 @@ def _format_duration(seconds: float) -> str:
     total = int(seconds)
     minutes, secs = divmod(total, 60)
     return f"{minutes}m {secs:02d}s" if minutes else f"{secs}s"
-
-
-FORM_FIELDS = (
-    "url",
-    "title",
-    "description",
-    "doi",
-    "publisher",
-    "frequency",
-    "fetched_content",
-    "context_hints",
-)
-
-# Renders as a multi-line ui.textarea instead of a single-line ui.input --
-# free-text prose, same as fetched_content's own content, not a short value.
-FORM_TEXTAREA_FIELDS = {"context_hints"}
-
-# Example values shown as grayed placeholder text (never a prefilled
-# value the user has to remember to clear before submitting). Left
-# untranslated on purpose -- illustrative filler, not instructional copy;
-# see run.json_template.* in visor/i18n.py for the one place example text
-# actually explains something (the Paste JSON template).
-FORM_FIELD_PLACEHOLDERS = {
-    "url": "https://example.org/dataset/rainfall-2024",
-    "title": "Annual Rainfall Measurements 2024",
-    "description": "Monthly rainfall totals by station, national weather service.",
-    "doi": "10.5880/GFZ.2.4.2021.001",
-    "publisher": "Servicio Meteorológico Nacional",
-    "frequency": "Monthly",
-    "context_hints": (
-        "Published in 2024. Contains 3 data files (CSV, XLSX, PDF). "
-        "4 authors listed in the source repository, not mentioned on the page."
-    ),
-}
-
-
-def _json_template() -> str:
-    return json.dumps(
-        {
-            "url": "https://example.org/dataset",
-            "title": t("run.json_template.title"),
-            "description": t("run.json_template.description"),
-            "doi": t("run.json_template.doi"),
-            "publisher": t("run.json_template.publisher"),
-            "frequency": t("run.json_template.frequency"),
-            "fetched_content": t("run.json_template.fetched_content"),
-            "context_hints": t("run.json_template.context_hints"),
-        },
-        indent=2,
-        ensure_ascii=False,
-    )
 
 
 @dataclass
@@ -217,25 +170,24 @@ def _render_form_phase(
     form_box = ui.column().classes("w-full")
     with form_box:
         inputs: dict[str, ui.input | ui.textarea] = {}
-        for name in FORM_FIELDS:
-            label = t(f"run.field.{name}")
-            placeholder = FORM_FIELD_PLACEHOLDERS.get(name)
+        for spec in INPUT_FIELDS:
+            label = t(spec.label_key)
             widget: ui.input | ui.textarea
-            if name in FORM_TEXTAREA_FIELDS:
-                widget = ui.textarea(label, placeholder=placeholder).props("rows=3")
+            if spec.multiline:
+                widget = ui.textarea(label, placeholder=spec.placeholder).props("rows=3")
             else:
-                widget = ui.input(label, placeholder=placeholder)
-            inputs[name] = widget.classes("w-full").mark(f"run-input-{name}")
-            if name == "fetched_content":
-                ui.label(t("run.field.fetched_content.hint")).classes("text-caption q-mb-sm")
-            elif name == "context_hints":
-                ui.label(t("run.field.context_hints.hint")).classes("text-caption q-mb-sm")
+                widget = ui.input(label, placeholder=spec.placeholder)
+            inputs[spec.name] = widget.classes("w-full").mark(f"run-input-{spec.name}")
+            if spec.hint_key:
+                ui.label(t(spec.hint_key)).classes("text-caption q-mb-sm")
     form_box.bind_visibility_from(mode, "value", value=_MODE_FORM)
 
     paste_box = ui.column().classes("w-full")
     with paste_box:
         with ui.expansion(t("run.paste.help"), icon="help_outline"):
-            ui.code(_json_template(), language="json").classes("w-full")
+            ui.code(
+                json.dumps(json_template(t), indent=2, ensure_ascii=False), language="json"
+            ).classes("w-full")
         paste_area = (
             ui.textarea(
                 label=t("run.paste.label"),
@@ -324,16 +276,6 @@ def _render_form_phase(
         ui.label(t("run.clear_cache.hint")).classes("text-caption")
 
 
-_AUTH_ERROR_MARKERS = (
-    "401",
-    "unauthorized",
-    "invalid api key",
-    "incorrect api key",
-    "no auth credentials",
-    "authenticationerror",
-)
-
-
 def _friendly_error(raw: str) -> str:
     """Rewrite a raw provider/transport error into something a non-programmer
     can act on. Providers report an invalid/revoked key as a bare HTTP 401
@@ -342,8 +284,7 @@ def _friendly_error(raw: str) -> str:
     instead of showing that text verbatim. The original string still reaches
     the user via the "Show details" log expansion below — this only changes
     the headline."""
-    lowered = raw.lower()
-    if any(marker in lowered for marker in _AUTH_ERROR_MARKERS):
+    if is_auth_error(raw):
         return t("run.result.auth_error", raw=raw)
     return raw
 
@@ -381,7 +322,7 @@ async def _execute(
         # touched on this path. Without this, a failed-but-not-raised run
         # showed a bare "Unknown error" no matter what actually went wrong.
         # (result is run.io_bound()'s declared return type, never actually
-        # None here — see _download_dataverse's identical guard below.)
+        # None here — see _download's identical guard below.)
         state.error = _friendly_error(result.error) if result and result.error else None
     finally:
         state.log_lines.extend(drain(state.capture.queue))
@@ -463,16 +404,6 @@ def _render_running_phase(state: _RunViewState) -> None:
     timer = ui.timer(0.3, _poll)
 
 
-# Export format keys for the Result phase's single download control (see
-# _render_result_phase) -- replaces what used to be one separate button per
-# format (found on review: 4 buttons on one row was too many), matching
-# values to no particular external spec, just this module's own dispatch.
-_EXPORT_FORMAT_CDIF = "cdif"
-_EXPORT_FORMAT_DATACITE = "datacite"
-_EXPORT_FORMAT_CROISSANT = "croissant"
-_EXPORT_FORMAT_DATAVERSE = "dataverse"
-
-
 def _render_result_phase(
     schema: Schema,
     state: _RunViewState,
@@ -492,23 +423,12 @@ def _render_result_phase(
 
     with ui.row().classes("items-center q-mb-sm"):
         if state.result is not None and state.result.success:
-            format_options = {
-                _EXPORT_FORMAT_CDIF: t("run.result.format.cdif"),
-                _EXPORT_FORMAT_DATACITE: t("run.result.format.datacite"),
-                _EXPORT_FORMAT_CROISSANT: t("run.result.format.croissant"),
-            }
-            # Dataverse needs an enabled/configured export + provider (see
-            # _download_dataverse's own gate below) -- DataCite and
-            # Croissant are pure crosswalks with no such requirement, so
-            # unlike Dataverse they're always offered on a successful
-            # result.
-            if dataverse_export_config is not None:
-                format_options[_EXPORT_FORMAT_DATAVERSE] = t("run.result.format.dataverse")
-
+            context = ExportContext(schema=schema, dataverse=dataverse_export_config)
+            formats = {f.id: f for f in available_formats(context)}
             format_select = (
                 ui.select(
-                    format_options,
-                    value=_EXPORT_FORMAT_CDIF,
+                    {f.id: t(f.label_key) for f in formats.values()},
+                    value=next(f.id for f in formats.values() if f.primary),
                     label=t("run.result.format_label"),
                 )
                 .classes("w-56")
@@ -516,15 +436,13 @@ def _render_result_phase(
             )
 
             async def _download_selected() -> None:
-                selected = format_select.value
-                if selected == _EXPORT_FORMAT_DATACITE:
-                    _download_datacite(state)
-                elif selected == _EXPORT_FORMAT_CROISSANT:
-                    _download_croissant(state)
-                elif selected == _EXPORT_FORMAT_DATAVERSE and dataverse_export_config is not None:
-                    await _download_dataverse(state, pipeline_config, dataverse_export_config)
-                else:
-                    _download_cdif(schema, state)
+                fmt = formats[format_select.value]
+                export_context = context
+                if fmt.id == "dataverse":
+                    export_context = replace(
+                        context, provider=_dataverse_provider(pipeline_config, context)
+                    )
+                await _download(fmt, state, export_context)
 
             ui.button(t("run.result.download"), on_click=_download_selected).mark(
                 "result-download"
@@ -570,106 +488,46 @@ def _render_result_phase(
                     ui.label(line).classes("text-caption")
 
 
-def _download_cdif(schema: Schema, state: _RunViewState) -> None:
-    """The primary generation output -- CDIF Discovery, JSON-LD (not plain
-    JSON: it carries @context/@id/@type, per schemas/cdif/discovery/
-    cdif_discovery.py's envelope injection). filename/media_type reflect
-    that precisely -- found on review: the old "metadata.json"/generic
-    "JSON" label undersold what this actually is."""
+def _dataverse_provider(
+    pipeline_config: PipelineConfig, context: ExportContext
+) -> ProviderConfig | None:
+    """The provider for the Dataverse Subject call, or None to skip that call."""
+    config = context.dataverse
+    if config is None or not config.enabled:
+        return None
+    provider = next(
+        (p for p in pipeline_config.providers if p.name == config.agent.provider), None
+    )
+    if provider is None:
+        ui.notify(
+            t("run.dataverse.provider_missing", provider=config.agent.provider), type="warning"
+        )
+    return provider
+
+
+async def _download(fmt: ExportFormat, state: _RunViewState, context: ExportContext) -> None:
     assert state.result is not None and state.result.document is not None
-    json_str = OutputWriter(schema).format_json(state.result.document)
+
+    try:
+        # A converter that can make a real (blocking) LLM call is offloaded the same
+        # way the pipeline run is, or the UI freezes for its duration.
+        if fmt.uses_llm:
+            payload = await run.io_bound(fmt.convert, state.result.document, context)
+        else:
+            payload = fmt.convert(state.result.document, context)
+    except Exception as exc:  # noqa: BLE001 - surfaced to the user, not hidden
+        ui.notify(t("run.export.build_failed", format=fmt.name, error=exc), type="negative")
+        return
+
+    if payload is None:  # run.io_bound()'s declared return type, never actually None here
+        ui.notify(t("run.export.no_result", format=fmt.name), type="negative")
+        return
+
+    for warning in payload.warnings:
+        ui.notify(warning, type="warning")
+
     # Explicit bytes, not str: NiceGUI's test-simulation Download.content()
-    # doesn't do the str->bytes conversion the real implementation does —
-    # caught by visor/tests/test_app_e2e.py's real click-through test.
+    # doesn't do the str->bytes conversion the real implementation does.
     ui.download.content(
-        json_str.encode("utf-8"), filename="metadata.jsonld", media_type="application/ld+json"
-    )
-
-
-def _download_datacite(state: _RunViewState) -> None:
-    assert state.result is not None and state.result.document is not None
-
-    try:
-        # Pure crosswalk, documented as never raising — the try/except is
-        # UI robustness, not an expected path.
-        export_result = to_datacite_json(state.result.document)
-    except Exception as exc:  # noqa: BLE001 - surfaced to the user, not hidden
-        ui.notify(t("run.datacite.build_failed", error=exc), type="negative")
-        return
-
-    for warning in export_result.warnings:
-        ui.notify(warning, type="warning")
-
-    # default=str mirrors cli.py's _write_export: the DataCite payload comes
-    # from a pydantic model_dump() that can carry non-JSON-native scalars.
-    json_str = json.dumps(
-        export_result.datacite_json, ensure_ascii=False, indent=2, default=str
-    )
-    ui.download.content(
-        json_str.encode("utf-8"), filename="datacite.json", media_type="application/json"
-    )
-
-
-def _download_croissant(state: _RunViewState) -> None:
-    assert state.result is not None and state.result.document is not None
-
-    try:
-        export_result = to_croissant_json(state.result.document)
-    except Exception as exc:  # noqa: BLE001 - surfaced to the user, not hidden
-        ui.notify(t("run.croissant.build_failed", error=exc), type="negative")
-        return
-
-    for warning in export_result.warnings:
-        ui.notify(warning, type="warning")
-
-    json_str = json.dumps(
-        export_result.croissant_json, ensure_ascii=False, indent=2, default=str
-    )
-    ui.download.content(
-        json_str.encode("utf-8"), filename="croissant.json", media_type="application/json"
-    )
-
-
-async def _download_dataverse(
-    state: _RunViewState,
-    pipeline_config: PipelineConfig,
-    dataverse_export_config: DataverseExportConfig,
-) -> None:
-    assert state.result is not None and state.result.document is not None
-
-    provider = None
-    if dataverse_export_config.enabled:
-        provider = next(
-            (p for p in pipeline_config.providers if p.name == dataverse_export_config.agent.provider), None
-        )
-        if provider is None:
-            ui.notify(
-                t(
-                    "run.dataverse.provider_missing",
-                    provider=dataverse_export_config.agent.provider,
-                ),
-                type="warning",
-            )
-
-    try:
-        # to_dataverse_json() can make a real (blocking) LLM call when
-        # classification is enabled — offload it the same way the main
-        # pipeline run is offloaded, or the UI freezes for its duration.
-        export_result = await run.io_bound(
-            to_dataverse_json, state.result.document, dataverse_export_config, provider
-        )
-    except Exception as exc:  # noqa: BLE001 - surfaced to the user, not hidden
-        ui.notify(t("run.dataverse.build_failed", error=exc), type="negative")
-        return
-
-    if export_result is None:  # run.io_bound()'s declared return type, never actually None here
-        ui.notify(t("run.dataverse.no_result"), type="negative")
-        return
-
-    for warning in export_result.warnings:
-        ui.notify(warning, type="warning")
-
-    json_str = json.dumps(export_result.dataset_json, ensure_ascii=False, indent=2)
-    ui.download.content(
-        json_str.encode("utf-8"), filename="dataverse_dataset.json", media_type="application/json"
+        payload.to_json().encode("utf-8"), filename=fmt.filename, media_type=fmt.media_type
     )

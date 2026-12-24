@@ -15,6 +15,7 @@ from pydantic import BaseModel
 if TYPE_CHECKING:
     from metadata_enricher.llm.base import LLMClient
 
+from metadata_enricher.paths import cache_root
 from metadata_enricher.types import TokenUsage
 
 logger = logging.getLogger(__name__)
@@ -40,10 +41,20 @@ class CacheManager:
         default_ttl: timedelta = timedelta(days=7),
     ) -> None:
         self.default_ttl = default_ttl
-        if cache_dir is None:
-            cache_dir = Path.home() / ".cache" / "gema"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        self._cache = diskcache.Cache(str(cache_dir))
+        # The default location degrades to "no cache" if it cannot be written; an
+        # explicitly given directory (golden fixtures) still fails loudly.
+        self._optional = cache_dir is None
+        self._cache: diskcache.Cache | None = None
+        try:
+            if cache_dir is None:
+                cache_dir = cache_root()
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            self._cache = diskcache.Cache(str(cache_dir))
+        except Exception as exc:
+            if not self._optional:
+                raise
+            logger.warning("Response cache unavailable, continuing without it: %s", exc)
+            return
         logger.debug("CacheManager initialised at %s", cache_dir)
 
     def _make_key(
@@ -74,7 +85,15 @@ class CacheManager:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     def get(self, key: str) -> dict[str, Any] | None:
-        return cast("dict[str, Any] | None", self._cache.get(key))
+        if self._cache is None:
+            return None
+        try:
+            return cast("dict[str, Any] | None", self._cache.get(key))
+        except Exception as exc:
+            if not self._optional:
+                raise
+            logger.warning("Response cache read failed: %s", exc)
+            return None
 
     def set(
         self,
@@ -83,13 +102,22 @@ class CacheManager:
         ttl: timedelta | None = None,
     ) -> None:
         expire = int((ttl or self.default_ttl).total_seconds())
-        self._cache.set(key, value, expire=expire)
+        if self._cache is None:
+            return
+        try:
+            self._cache.set(key, value, expire=expire)
+        except Exception as exc:
+            if not self._optional:
+                raise
+            logger.warning("Response cache write failed: %s", exc)
 
     def clear(self) -> None:
-        self._cache.clear()
+        if self._cache is not None:
+            self._cache.clear()
 
     def close(self) -> None:
-        self._cache.close()
+        if self._cache is not None:
+            self._cache.close()
 
 
 class CachedLLMClient:

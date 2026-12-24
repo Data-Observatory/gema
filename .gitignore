@@ -36,6 +36,9 @@ wheels/
 *.swo
 *~
 
+# CDK
+cdk.out/
+
 # Output
 output/
 reports/
