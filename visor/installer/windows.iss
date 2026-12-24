@@ -4,7 +4,7 @@
 ; output) at the repo root. Never run on its own without that step first.
 
 #define MyAppName "Gema Visor"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.7.0"
 #define MyAppPublisher "Data Observatory"
 #define MyAppExeName "GemaVisor.exe"
 
